@@ -1,6 +1,3 @@
-            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        button.tag = 420 + (NSInteger)i;
         [glass.contentView addSubview:button];
     }
 }
@@ -750,6 +747,14 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 // Invalidate only where the dragged element was and is now, instead of
 // re-rasterizing the whole overlay on every touch move.
 - (void)invalidateDragBounds:(CGRect)current {
+    if (self.dragPreview) {
+        // v5.52: coalesce touch moves to one dirty-rect redraw per
+        // display frame instead of invalidating on every move.
+        [self schedulePreviewRedrawFromRect:self.lastDragBounds
+                                     toRect:current];
+        self.lastDragBounds = current;
+        return;
+    }
     CGRect dirty = CGRectIsNull(self.lastDragBounds)
         ? current : CGRectUnion(self.lastDragBounds, current);
     [self.overlay setNeedsDisplayInRect:dirty];
@@ -836,6 +841,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText &&
         [self textCornerHitForElement:self.elements[self.selectedIndex] atPoint:point]) {
         [self beginTextResizeAtPoint:point index:self.selectedIndex];
+        [self beginDragPreview];
         [self ensureSceneCache];
         self.lastDragBounds = [self boundsOfElement:self.elements[self.movingIndex]];
         [self.overlay setNeedsDisplay];
@@ -956,6 +962,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             }
             break;
         }
+    }
+    // v5.52: resize drags (dragMode 1-4) run in preview mode.
+    if (self.movingIndex >= 0 && self.dragMode >= 1 && self.dragMode <= 4) {
+        [self beginDragPreview];
     }
     if (self.tool == TMToolRect || self.tool == TMToolArrow ||
         self.tool == TMToolBlur || self.tool == TMToolSpotlight ||
@@ -1090,11 +1100,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (!self.image) return;
     if (self.suppressTouchEnd) {
         self.suppressTouchEnd = NO;
+        [self endDragPreview];
         self.movingIndex = -1;
         self.previewElement = nil;
         [self.overlay setNeedsDisplay];
         return;
     }
+    [self endDragPreview]; // v5.52: full-quality redraw on release
     self.cacheDirty = YES;
     self.lastDragBounds = CGRectNull;
     switch (self.tool) {
@@ -1472,7 +1484,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     // that is plenty for a moving preview) with the radius quantized
     // to 0.5px so slow drags hit the preview cache. Touch-up
     // re-renders at full resolution with the exact radius.
-    BOOL preview = self.sliderPreview;
+    BOOL preview = self.sliderPreview || self.dragPreview; // v5.52
     CGFloat renderScale = 1.0;
     if (preview) {
         CGFloat displayScale = self.scrollView.zoomScale *
@@ -1483,8 +1495,17 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
     NSMutableDictionary<NSString *, UIImage *> *cache =
         preview ? self.previewOutlineCache : self.textOutlineCache;
+    // v5.52: in preview, quantize the font size in the cache key
+    // (~3% steps) so a blue-dot drag reuses nearby stamps instead
+    // of re-stamping every frame; the image is stretched to the
+    // current rect, and touch-up re-renders exact.
+    CGFloat keyFontSize = font.pointSize;
+    if (preview) {
+        CGFloat step = MAX(2.0, font.pointSize * 0.03);
+        keyFontSize = round(font.pointSize / step) * step;
+    }
     NSString *key = [NSString stringWithFormat:@"%@|%.1f|%.3f,%.3f,%.3f|%.2f|%.2f",
-                     string, font.pointSize, r, g, b, radius, renderScale];
+                     string, keyFontSize, r, g, b, radius, renderScale];
     UIImage *cached = cache[key];
     if (cached) return cached;
     if (cache.count > (preview ? 32 : 64)) [cache removeAllObjects];
@@ -1835,10 +1856,16 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     // v5.51: slider preview reuses the drag path — cached static
     // scene (selected element excluded) + the element drawn live,
     // clipped by UIKit to the invalidated dirty rect.
-    if (self.sliderPreview && self.selectedIndex >= 0 &&
+    if ((self.sliderPreview || self.dragPreview) && self.selectedIndex >= 0 &&
         self.selectedIndex < (NSInteger)self.elements.count) {
         [self ensureSceneCacheExcluding:self.selectedIndex];
         [self.sceneCache drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        if (self.tool == TMToolSpotlight) {
+            // Scene cache excludes spots; draw the dim live so a
+            // spotlight corner drag keeps its dim (v5.52).
+            [self drawSpotlightDimInContext:ctx size:size
+                             includePreview:NO];
+        }
         [self drawElement:self.elements[self.selectedIndex]
                 inContext:ctx size:size];
         [self drawEditHandlesInContext:ctx];

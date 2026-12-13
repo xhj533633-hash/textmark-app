@@ -272,6 +272,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 // stamped at display resolution with fewer directions. Touch-up
 // restores the full-quality v5.50 render.
 @property (nonatomic, assign) BOOL sliderPreview;
+@property (nonatomic, assign) BOOL dragPreview; // v5.52: blue-dot resize drag
 @property (nonatomic, strong) CADisplayLink *previewLink;
 @property (nonatomic, assign) BOOL previewRedrawPending;
 @property (nonatomic, assign) CGRect previewDirtyRect;
@@ -1585,16 +1586,52 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 // The static scene is cached once with the selected element excluded
 // (same path as element dragging), so each frame only re-rasterizes
 // the element's dirty rect instead of the whole image-pixel overlay.
-- (void)beginSliderPreview {
-    if (self.sliderPreview) return;
-    self.sliderPreview = YES;
+- (void)startPreviewLink {
+    if (self.previewLink) return;
     self.previewRedrawPending = NO;
     self.previewDirtyRect = CGRectNull;
-    self.cacheDirty = YES; // rebuild excluding the selected element
     self.previewLink = [CADisplayLink displayLinkWithTarget:self
                                                     selector:@selector(previewLinkTick)];
     [self.previewLink addToRunLoop:[NSRunLoop mainRunLoop]
                            forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopPreviewLinkIfIdle {
+    if (self.sliderPreview || self.dragPreview) return;
+    [self.previewLink invalidate];
+    self.previewLink = nil;
+    self.previewRedrawPending = NO;
+    self.previewDirtyRect = CGRectNull;
+    [self.previewOutlineCache removeAllObjects];
+}
+
+- (void)beginSliderPreview {
+    if (self.sliderPreview) return;
+    self.sliderPreview = YES;
+    self.cacheDirty = YES; // rebuild excluding the selected element
+    [self startPreviewLink];
+}
+
+// v5.52: blue-dot resize drags (text corners, rect/blur/spotlight
+// corners, arrow endpoints) get the same preview treatment as the
+// sliders: display-resolution outline stamping, dirty-rect-only
+// redraws coalesced to one per display frame, static scene from
+// cache. Before this, every touch move re-stamped the text outline
+// at full image resolution (font size changes every move, so the
+// outline cache always missed) and the drag stuttered.
+- (void)beginDragPreview {
+    if (self.dragPreview) return;
+    self.dragPreview = YES;
+    [self startPreviewLink];
+}
+
+- (void)endDragPreview {
+    if (!self.dragPreview) return;
+    self.dragPreview = NO;
+    [self stopPreviewLinkIfIdle];
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    [self.overlay setNeedsDisplay]; // one full-quality redraw
 }
 
 // Touch-up: leave preview mode and do one full-quality redraw
@@ -1602,11 +1639,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 - (void)endSliderPreview {
     if (!self.sliderPreview) return;
     self.sliderPreview = NO;
-    [self.previewLink invalidate];
-    self.previewLink = nil;
-    self.previewRedrawPending = NO;
-    self.previewDirtyRect = CGRectNull;
-    [self.previewOutlineCache removeAllObjects];
+    [self stopPreviewLinkIfIdle];
     [self saveSpecs];
     [[NSUserDefaults standardUserDefaults]
         setDouble:self.textStrokeWidth forKey:@"tm_text_stroke_width"];
@@ -1983,3 +2016,6 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         if (i == 0) {
             glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;

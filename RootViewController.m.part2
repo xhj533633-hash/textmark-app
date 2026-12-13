@@ -1,3 +1,72 @@
+    BOOL isText = (self.tool == TMToolText);
+    CGFloat panelW = b.size.width - 16;
+    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
+    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above tab bar
+    CGFloat colorX = isText ? 54 : 16;
+    self.fontColorLabel.hidden = !isText;
+    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].hidden = !hasColor;
+        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
+    }
+    self.paletteButton.hidden = !hasColor;
+    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
+    // Background row (text only): none / white / black / yellow / library
+    self.bgColorLabel.hidden = !isText;
+    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;
+        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
+    }
+    self.bgPaletteButton.hidden = !isText;
+    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
+    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
+    self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
+    CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
+    self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
+
+    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
+    self.lastLayoutSize = b.size;
+    BOOL atFitZoom = fabs(self.scrollView.zoomScale -
+                          self.scrollView.minimumZoomScale) < 0.001;
+    if (self.image && b.size.width > 0 &&
+        (self.needsFit || (sizeChanged && atFitZoom))) {
+        self.needsFit = NO;
+        CGSize pixelSize = self.contentView.bounds.size;
+        CGFloat fit = MIN(b.size.width / pixelSize.width,
+                          [self visibleHeight] / pixelSize.height);
+        fit = MIN(fit, 1.0); // never upscale past native pixels
+        self.scrollView.minimumZoomScale = fit;
+        self.scrollView.maximumZoomScale = MAX(fit * 6, 2.0);
+        self.scrollView.zoomScale = fit;
+        [self centerContent];
+        self.scrollView.contentOffset = CGPointMake(-self.scrollView.contentInset.left,
+                                                     -self.scrollView.contentInset.top);
+        [self updateOverlayScale];
+    }
+
+    for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
+                                        self.undoGlass, self.deleteGlass, self.optionsPanel]) {
+        UIView *sheen = [glass.contentView viewWithTag:999];
+        sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
+                                 glass.bounds.size.height * 0.55);
+        sheen.layer.sublayers.firstObject.frame = sheen.bounds;
+    }
+    self.emptyView.frame = b;
+    CGFloat cy = b.size.height * 0.30;
+    [self.emptyView viewWithTag:401].frame = CGRectMake(0, cy, b.size.width, 44);
+    [self.emptyView viewWithTag:402].frame = CGRectMake(0, cy + 52, b.size.width, 24);
+    for (NSInteger i = 0; i < 3; i++) {
+        UIVisualEffectView *glass = [self.emptyView viewWithTag:410 + i];
+        glass.frame = CGRectMake(40, cy + 110 + i * 72, b.size.width - 80, 56);
+        [glass.contentView viewWithTag:420 + i].frame = glass.bounds;
+    }
+}
 
 - (void)centerContent {
     CGSize boundsSize = self.scrollView.bounds.size;
@@ -42,6 +111,7 @@
                              : [self defaultColorForTool:self.tool];
     [self syncColorDots];
     [self.overlay setNeedsDisplay];
+    [self syncDeleteVisibility];
     [self refreshToolUI];
     if (self.optionsOpen) {
         [self.view setNeedsLayout];
@@ -442,8 +512,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.lastDragBounds = CGRectNull;
     self.marks = [snapshot[@"marks"] mutableCopy];
     self.elements = [snapshot[@"elements"] mutableCopy];
+    if (self.selectedIndex >= (NSInteger)self.elements.count) self.selectedIndex = -1;
     [self.overlay setNeedsDisplay];
     [self syncUndoVisibility];
+    [self syncDeleteVisibility];
 }
 
 - (void)clearAll {
@@ -453,7 +525,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.lastDragBounds = CGRectNull;
     [self.marks removeAllObjects];
     [self.elements removeAllObjects];
+    self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
     [self.overlay setNeedsDisplay];
+    [self syncDeleteVisibility];
 }
 
 #pragma mark - Touch handling
@@ -915,6 +990,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
     self.movingIndex = -1;
     self.dragMode = 0;
+    [self syncDeleteVisibility];
 }
 
 - (void)syncSliderToSelected {

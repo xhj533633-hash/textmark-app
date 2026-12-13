@@ -176,6 +176,9 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, assign) CGSize lastLayoutSize;
 @property (nonatomic, strong) UIVisualEffectView *optionsPanel;
 @property (nonatomic, strong) UIVisualEffectView *undoGlass;
+@property (nonatomic, strong) UIVisualEffectView *deleteGlass; // v5.37
+@property (nonatomic, strong) UIButton *deleteButton;
+@property (nonatomic, assign) BOOL deleteShown;
 @property (nonatomic, assign) BOOL optionsOpen;
 @property (nonatomic, assign) BOOL didStaggerTools; // v5.25 first-load reveal only
 @property (nonatomic, assign) BOOL undoShown;       // v5.25 undo pop state
@@ -859,17 +862,17 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         if (toolID == self.tool) self.toolTabBar.selectedItem = item;
     }
     self.toolTabBar.items = self.toolTabItems;
-    // Long-press a tool -> options panel. Static press only: movement
-    // cancels ours and the system lens-drag keeps the touch
-    // (cancelsTouchesInView = NO + simultaneous recognition).
-    UILongPressGestureRecognizer *tabLongPress =
-        [[UILongPressGestureRecognizer alloc]
-            initWithTarget:self action:@selector(tmTabBarLongPressed:)];
-    tabLongPress.minimumPressDuration = 0.45;
-    tabLongPress.allowableMovement = 12;
-    tabLongPress.cancelsTouchesInView = NO;
-    tabLongPress.delegate = self;
-    [self.toolTabBar addGestureRecognizer:tabLongPress];
+    // v5.37: double-tap a tool -> options panel (was long-press).
+    // cancelsTouchesInView = NO + simultaneous recognition so the
+    // system lens-drag and single-tap selection keep working; the
+    // first tap selects the tool, the second opens its panel.
+    UITapGestureRecognizer *tabDoubleTap =
+        [[UITapGestureRecognizer alloc]
+            initWithTarget:self action:@selector(tmTabBarDoubleTapped:)];
+    tabDoubleTap.numberOfTapsRequired = 2;
+    tabDoubleTap.cancelsTouchesInView = NO;
+    tabDoubleTap.delegate = self;
+    [self.toolTabBar addGestureRecognizer:tabDoubleTap];
     [self.view addSubview:self.toolTabBar];
     for (UIButton *button in self.actionButtons) button.hidden = YES;
     for (UILabel *label in self.actionLabels) label.hidden = YES;
@@ -883,7 +886,25 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self.undoPillButton removeFromSuperview];
     [self.undoGlass.contentView addSubview:self.undoPillButton];
 
-    // Options panel: color + style, only on long-press of a tool
+    // v5.37: delete circle left of undo, shown only while a mark is
+    // selected. Same glass style/size as undo.
+    self.deleteGlass = TMMakeGlassView(24);
+    self.deleteGlass.hidden = YES;
+    self.deleteGlass.alpha = 0;
+    [self.view addSubview:self.deleteGlass];
+    self.deleteButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *trashCfg = [UIImageSymbolConfiguration
+        configurationWithPointSize:19 weight:UIImageSymbolWeightRegular];
+    [self.deleteButton setImage:[UIImage systemImageNamed:@"trash"
+                                          withConfiguration:trashCfg]
+                       forState:UIControlStateNormal];
+    self.deleteButton.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    self.deleteButton.accessibilityLabel = @"删除选中标记";
+    [self.deleteButton addTarget:self action:@selector(deleteSelectedMark)
+                forControlEvents:UIControlEventTouchUpInside];
+    [self.deleteGlass.contentView addSubview:self.deleteButton];
+
+    // Options panel: color + style, only on double-tap of a tool/mark
     self.optionsPanel = TMMakeGlassView(24);
     self.optionsPanel.alpha = 0;
     self.optionsPanel.hidden = YES;
@@ -968,12 +989,9 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
                    forControlEvents:UIControlEventTouchUpInside];
     [self.optionsPanel.contentView addSubview:self.bgPaletteButton];
 
-    UILongPressGestureRecognizer *canvasLongPress = [[UILongPressGestureRecognizer alloc]
-        initWithTarget:self action:@selector(canvasLongPressed:)];
-    canvasLongPress.minimumPressDuration = 0.4;
-    canvasLongPress.delaysTouchesBegan = NO;
-    canvasLongPress.cancelsTouchesInView = NO;
-    [self.overlay addGestureRecognizer:canvasLongPress];
+    // v5.37: no canvas long-press; double-tap opens the edit panel.
+    // delaysTouchesBegan = NO so single-tap select/drag stays instant
+    // (no requireGestureRecognizerToFail anywhere).
     UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc]
         initWithTarget:self action:@selector(canvasDoubleTapped:)];
     doubleTap.numberOfTapsRequired = 2;
@@ -1078,6 +1096,82 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     }
 }
 
+// v5.37: delete circle pops in/out with the same rhythm as undo,
+// shown only while an element or a highlight mark batch is selected.
+- (BOOL)tmHasSelection {
+    return (self.selectedIndex >= 0 &&
+            self.selectedIndex < (NSInteger)self.elements.count) ||
+           self.editingMarkStyle != nil;
+}
+
+- (void)syncDeleteVisibility {
+    BOOL shouldShow = [self tmHasSelection];
+    if (shouldShow == self.deleteShown) return;
+    self.deleteShown = shouldShow;
+    [self.deleteGlass.layer removeAllAnimations];
+    if (shouldShow) {
+        [self.view bringSubviewToFront:self.deleteGlass];
+        [self.view bringSubviewToFront:self.undoGlass];
+        self.deleteGlass.hidden = NO;
+        if ([self tmReduceMotion]) {
+            self.deleteGlass.transform = CGAffineTransformIdentity;
+            [UIView animateWithDuration:0.25 animations:^{ self.deleteGlass.alpha = 1; }];
+        } else {
+            self.deleteGlass.alpha = 0;
+            self.deleteGlass.transform = CGAffineTransformMakeScale(0.6, 0.6);
+            [UIView animateWithDuration:0.45 delay:0
+                 usingSpringWithDamping:0.65 initialSpringVelocity:0
+                                options:UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                self.deleteGlass.alpha = 1;
+                self.deleteGlass.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }
+    } else {
+        [UIView animateWithDuration:0.25 animations:^{
+            self.deleteGlass.alpha = 0;
+            if (![self tmReduceMotion]) {
+                self.deleteGlass.transform = CGAffineTransformMakeScale(0.8, 0.8);
+            }
+        } completion:^(BOOL finished) {
+            if (!self.deleteShown) {
+                self.deleteGlass.hidden = YES;
+                self.deleteGlass.transform = CGAffineTransformIdentity;
+            }
+        }];
+    }
+}
+
+- (void)deleteSelectedMark {
+    if (![self tmHasSelection]) return;
+    [self pushUndo]; // undo restores the deleted mark
+    if (self.selectedIndex >= 0 &&
+        self.selectedIndex < (NSInteger)self.elements.count) {
+        [self.elements removeObjectAtIndex:self.selectedIndex];
+        NSInteger next = 1; // number labels renumber after deletion
+        for (NSMutableDictionary *el in self.elements) {
+            if ([el[@"type"] integerValue] == TMToolNumber) el[@"number"] = @(next++);
+        }
+    } else if (self.editingMarkStyle) {
+        // Highlight: delete the whole batch sharing this style.
+        NSMutableArray *keys = [NSMutableArray array];
+        for (NSNumber *key in self.marks) {
+            if ([self.marks[key] isEqual:self.editingMarkStyle]) [keys addObject:key];
+        }
+        [self.marks removeObjectsForKeys:keys];
+    }
+    self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
+    self.movingIndex = -1;
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    [[[UIImpactFeedbackGenerator alloc]
+        initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    if (self.optionsOpen) [self hideOptionsPanel];
+    [self.overlay setNeedsDisplay];
+    [self syncDeleteVisibility];
+}
+
 #pragma mark - v5.32 floating capsule geometry
 
 // One floating glass capsule holding all 7 tools (icon over label),
@@ -1117,8 +1211,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     return YES; // never steal the system lens-drag gesture
 }
 
-- (void)tmTabBarLongPressed:(UILongPressGestureRecognizer *)recognizer {
-    if (recognizer.state != UIGestureRecognizerStateBegan) return;
+- (void)tmTabBarDoubleTapped:(UITapGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateEnded) return;
     CGFloat itemW = [self tmToolItemWidth];
     if (itemW <= 0) return;
     NSInteger slot = (NSInteger)floor(
@@ -1152,6 +1246,9 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
     self.optionsPanel.hidden = NO;
+    // v5.37: panel must not cover undo/delete circles.
+    [self.view bringSubviewToFront:self.undoGlass];
+    [self.view bringSubviewToFront:self.deleteGlass];
     [self.overlay setNeedsDisplay];
     if (!wasHidden) { // already open (tool switch): stay put, no animation
         self.optionsPanel.alpha = 1;
@@ -1251,17 +1348,16 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.editingMarkStyle = nil;
     [self hideOptionsPanel];
     [self.overlay setNeedsDisplay];
+    [self syncDeleteVisibility];
 }
 
-- (void)canvasLongPressed:(UILongPressGestureRecognizer *)recognizer {
-    if (recognizer.state != UIGestureRecognizerStateBegan || !self.image) return;
-    if (self.dragMode == 4) return; // v5.26: dragging a text blue dot
-    if (self.movedFar) return; // v5.31: already dragging; don't pop panel mid-drag
-    CGPoint point = [recognizer locationInView:self.overlay];
+// v5.37: double-tap a mark -> edit panel (was long-press). Text and
+// number keep their own double-tap actions in canvasDoubleTapped:.
+- (void)openEditPanelAtPoint:(CGPoint)point {
+    if (!self.image) return;
     self.movingIndex = -1;
     self.previewElement = nil;
     self.dragMode = 0;
-    self.suppressTouchEnd = YES; // finger lift must not add text / finalize a drag
     NSInteger idx = [self elementIndexAtPoint:point ofTypes:nil];
     if (idx >= 0) {
         [self pushUndo];
@@ -1300,6 +1396,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]
             impactOccurred];
         [self showOptionsPanel];
+        [self syncDeleteVisibility];
         return;
     }
     // Highlight mark under finger?
@@ -1320,6 +1417,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]
             impactOccurred];
         [self showOptionsPanel];
+        [self syncDeleteVisibility];
         return;
     }
 }
@@ -1341,6 +1439,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     NSInteger idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolText)]];
     if (idx >= 0) {
         self.selectedIndex = idx;
+        [self syncDeleteVisibility];
         [self editTextElementAtIndex:idx];
         return;
     }
@@ -1355,7 +1454,11 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         self.selectedIndex = -1;
         self.cacheDirty = YES;
         [self.overlay setNeedsDisplay];
+        [self syncDeleteVisibility];
+        return;
     }
+    // v5.37: rect/arrow/blur/spotlight/highlight double-tap -> panel.
+    [self openEditPanelAtPoint:point];
 }
 
 - (void)toggleStylePopover {
@@ -1534,13 +1637,14 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self centerContent];
 
     [self syncUndoVisibility]; // catches direct undoStack removals
+    [self syncDeleteVisibility];
     CGFloat safeBottom = safe.bottom;
     self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
     [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
 
     // Floating UI layout
     for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
-                                        self.undoGlass, self.optionsPanel]) {
+                                        self.undoGlass, self.deleteGlass, self.optionsPanel]) {
         UIView *sheen = [glass.contentView viewWithTag:999];
         sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
                                  glass.bounds.size.height * 0.55);
@@ -1564,75 +1668,10 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     // Undo above the tab bar's right end
     self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, rowY - 56, 48, 48);
     self.undoPillButton.frame = self.undoGlass.bounds;
+    // v5.37: delete left of undo, undo position unchanged.
+    self.deleteGlass.frame = CGRectMake(b.size.width - 16 - 48 - 8 - 48,
+                                        rowY - 56, 48, 48);
+    self.deleteButton.frame = self.deleteGlass.bounds;
 
     // Options panel above the tool row
     BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
-    BOOL isText = (self.tool == TMToolText);
-    CGFloat panelW = b.size.width - 16;
-    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
-    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above tab bar
-    CGFloat colorX = isText ? 54 : 16;
-    self.fontColorLabel.hidden = !isText;
-    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
-    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
-        self.colorButtons[i].hidden = !hasColor;
-        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
-    }
-    self.paletteButton.hidden = !hasColor;
-    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
-    // Background row (text only): none / white / black / yellow / library
-    self.bgColorLabel.hidden = !isText;
-    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
-    self.bgNoneButton.hidden = !isText;
-    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
-    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
-        self.bgColorButtons[i].hidden = !isText;
-        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
-    }
-    self.bgPaletteButton.hidden = !isText;
-    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
-    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
-    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
-    self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
-    CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
-    self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
-    self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
-    self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
-
-    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
-    self.lastLayoutSize = b.size;
-    BOOL atFitZoom = fabs(self.scrollView.zoomScale -
-                          self.scrollView.minimumZoomScale) < 0.001;
-    if (self.image && b.size.width > 0 &&
-        (self.needsFit || (sizeChanged && atFitZoom))) {
-        self.needsFit = NO;
-        CGSize pixelSize = self.contentView.bounds.size;
-        CGFloat fit = MIN(b.size.width / pixelSize.width,
-                          [self visibleHeight] / pixelSize.height);
-        fit = MIN(fit, 1.0); // never upscale past native pixels
-        self.scrollView.minimumZoomScale = fit;
-        self.scrollView.maximumZoomScale = MAX(fit * 6, 2.0);
-        self.scrollView.zoomScale = fit;
-        [self centerContent];
-        self.scrollView.contentOffset = CGPointMake(-self.scrollView.contentInset.left,
-                                                     -self.scrollView.contentInset.top);
-        [self updateOverlayScale];
-    }
-
-    for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
-                                        self.undoGlass, self.optionsPanel]) {
-        UIView *sheen = [glass.contentView viewWithTag:999];
-        sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
-                                 glass.bounds.size.height * 0.55);
-        sheen.layer.sublayers.firstObject.frame = sheen.bounds;
-    }
-    self.emptyView.frame = b;
-    CGFloat cy = b.size.height * 0.30;
-    [self.emptyView viewWithTag:401].frame = CGRectMake(0, cy, b.size.width, 44);
-    [self.emptyView viewWithTag:402].frame = CGRectMake(0, cy + 52, b.size.width, 24);
-    for (NSInteger i = 0; i < 3; i++) {
-        UIVisualEffectView *glass = [self.emptyView viewWithTag:410 + i];
-        glass.frame = CGRectMake(40, cy + 110 + i * 72, b.size.width - 80, 56);
-        [glass.contentView viewWithTag:420 + i].frame = glass.bounds;
-    }
-}

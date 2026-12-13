@@ -265,6 +265,17 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, strong) UIImage *sceneCache;
 @property (nonatomic, assign) NSInteger cacheExcludedIndex;
 @property (nonatomic, assign) BOOL cacheDirty;
+// v5.51: slider-drag preview. While a size/outline slider is being
+// dragged, redraws are throttled to one per display frame, only the
+// element's dirty rect is invalidated, the static scene comes from
+// the cache (selected element excluded), and the text outline is
+// stamped at display resolution with fewer directions. Touch-up
+// restores the full-quality v5.50 render.
+@property (nonatomic, assign) BOOL sliderPreview;
+@property (nonatomic, strong) CADisplayLink *previewLink;
+@property (nonatomic, assign) BOOL previewRedrawPending;
+@property (nonatomic, assign) CGRect previewDirtyRect;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *previewOutlineCache;
 - (CGPoint)clampedNumberCenter:(CGPoint)center scale:(CGFloat)scale;
 @end
 
@@ -280,6 +291,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.undoStack = [NSMutableArray array];
     self.blurCache = [NSMutableDictionary dictionary];
     self.textOutlineCache = [NSMutableDictionary dictionary];
+    self.previewOutlineCache = [NSMutableDictionary dictionary];
+    self.previewDirtyRect = CGRectNull;
     self.chars = @[];
     self.tool = TMToolHighlight;
     self.sizeIndex = 1;
@@ -543,6 +556,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.sizeSlider.accessibilityLabel = @"大小";
     [self.sizeSlider addTarget:self action:@selector(sizeSliderChanged)
               forControlEvents:UIControlEventValueChanged];
+    [self.sizeSlider addTarget:self action:@selector(beginSliderPreview)
+              forControlEvents:UIControlEventTouchDown];
+    [self.sizeSlider addTarget:self action:@selector(endSliderPreview)
+              forControlEvents:UIControlEventTouchUpInside |
+                               UIControlEventTouchUpOutside |
+                               UIControlEventTouchCancel];
     [bar addSubview:self.sizeSlider];
 
     self.alphaSlider = [[UISlider alloc] init];
@@ -1115,6 +1134,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self.strokeWidthSlider addTarget:self
                                action:@selector(strokeWidthSliderChanged)
                      forControlEvents:UIControlEventValueChanged];
+    [self.strokeWidthSlider addTarget:self action:@selector(beginSliderPreview)
+                     forControlEvents:UIControlEventTouchDown];
+    [self.strokeWidthSlider addTarget:self action:@selector(endSliderPreview)
+                     forControlEvents:UIControlEventTouchUpInside |
+                                      UIControlEventTouchUpOutside |
+                                      UIControlEventTouchCancel];
     [self.optionsPanel.contentView addSubview:self.strokeWidthSlider];
     [self syncStrokeDots];
 
@@ -1554,20 +1579,97 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     }
 }
 
-// v5.47: live outline width. The undo snapshot was already pushed
-// when the edit panel opened, so dragging stays one undo step.
-- (void)strokeWidthSliderChanged {
-    self.textStrokeWidth = self.strokeWidthSlider.value;
+#pragma mark - Slider preview (v5.51)
+
+// Touch-down on the size / outline-width slider: enter preview mode.
+// The static scene is cached once with the selected element excluded
+// (same path as element dragging), so each frame only re-rasterizes
+// the element's dirty rect instead of the whole image-pixel overlay.
+- (void)beginSliderPreview {
+    if (self.sliderPreview) return;
+    self.sliderPreview = YES;
+    self.previewRedrawPending = NO;
+    self.previewDirtyRect = CGRectNull;
+    self.cacheDirty = YES; // rebuild excluding the selected element
+    self.previewLink = [CADisplayLink displayLinkWithTarget:self
+                                                    selector:@selector(previewLinkTick)];
+    [self.previewLink addToRunLoop:[NSRunLoop mainRunLoop]
+                           forMode:NSRunLoopCommonModes];
+}
+
+// Touch-up: leave preview mode and do one full-quality redraw
+// (full-resolution outline, exact slider value, specs persisted).
+- (void)endSliderPreview {
+    if (!self.sliderPreview) return;
+    self.sliderPreview = NO;
+    [self.previewLink invalidate];
+    self.previewLink = nil;
+    self.previewRedrawPending = NO;
+    self.previewDirtyRect = CGRectNull;
+    [self.previewOutlineCache removeAllObjects];
+    [self saveSpecs];
     [[NSUserDefaults standardUserDefaults]
         setDouble:self.textStrokeWidth forKey:@"tm_text_stroke_width"];
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    [self.overlay setNeedsDisplay];
+}
+
+// Coalesce the slider's valueChanged stream to at most one redraw
+// per display frame, invalidating only the union of where the
+// element was and where it is now.
+- (void)schedulePreviewRedrawFromRect:(CGRect)oldRect toRect:(CGRect)newRect {
+    CGRect dirty = CGRectIsNull(oldRect) ? newRect
+                 : CGRectIsNull(newRect) ? oldRect
+                 : CGRectUnion(oldRect, newRect);
+    self.previewDirtyRect = CGRectIsNull(self.previewDirtyRect)
+        ? dirty : CGRectUnion(self.previewDirtyRect, dirty);
+    self.previewRedrawPending = YES;
+}
+
+- (void)previewLinkTick {
+    if (!self.previewRedrawPending) return;
+    self.previewRedrawPending = NO;
+    CGRect dirty = self.previewDirtyRect;
+    self.previewDirtyRect = CGRectNull;
+    if (CGRectIsNull(dirty) || CGRectIsEmpty(dirty)) {
+        [self.overlay setNeedsDisplay];
+    } else {
+        [self.overlay setNeedsDisplayInRect:dirty];
+    }
+}
+
+- (CGRect)selectedElementBounds {
+    if (self.selectedIndex < 0 ||
+        self.selectedIndex >= (NSInteger)self.elements.count)
+        return CGRectNull;
+    return [self boundsOfElement:self.elements[self.selectedIndex]];
+}
+
+// v5.47: live outline width. The undo snapshot was already pushed
+// when the edit panel opened, so dragging stays one undo step.
+// v5.51: during the drag, preview path (throttled, dirty rect,
+// display-resolution outline); defaults written once on touch-up.
+- (void)strokeWidthSliderChanged {
+    self.textStrokeWidth = self.strokeWidthSlider.value;
+    if (!self.sliderPreview) {
+        [[NSUserDefaults standardUserDefaults]
+            setDouble:self.textStrokeWidth forKey:@"tm_text_stroke_width"];
+    }
     if (self.selectedIndex >= 0 &&
         self.selectedIndex < (NSInteger)self.elements.count) {
         NSMutableDictionary *el = self.elements[self.selectedIndex];
         if ([el[@"type"] integerValue] == TMToolText) {
+            CGRect oldRect = [self boundsOfElement:el];
             el[@"strokeWidth"] = @(self.textStrokeWidth);
-            self.cacheDirty = YES;
-            self.lastDragBounds = CGRectNull;
-            [self.overlay setNeedsDisplay];
+            if (self.sliderPreview) {
+                [self schedulePreviewRedrawFromRect:oldRect
+                                             toRect:[self boundsOfElement:el]];
+            } else {
+                self.cacheDirty = YES;
+                self.lastDragBounds = CGRectNull;
+                [self.overlay setNeedsDisplay];
+            }
         }
     }
 }
@@ -1881,32 +1983,3 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         if (i == 0) {
             glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        button.tag = 420 + (NSInteger)i;
-        [glass.contentView addSubview:button];
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    self.scrollView.frame = b;
-
-    CGFloat topY = safe.top + 6;
-    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
-    UIView *bar = self.topBar.contentView;
-    CGFloat barW = b.size.width - 28;
-    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
-    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
-    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
-    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
-    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
-
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
-                                      b.size.width - 28, bottomH);
-    UIView *bb = self.bottomBar.contentView;
-    CGFloat bw = bb.bounds.size.width;
-    // v5.28: tool buttons were reparented to self.view long ago; the legacy

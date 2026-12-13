@@ -1,3 +1,32 @@
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.scrollView.frame = b;
+
+    CGFloat topY = safe.top + 6;
+    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
+    UIView *bar = self.topBar.contentView;
+    CGFloat barW = b.size.width - 28;
+    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
+    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
+    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
+    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
+    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
+
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+                                      b.size.width - 28, bottomH);
+    UIView *bb = self.bottomBar.contentView;
+    CGFloat bw = bb.bounds.size.width;
+    // v5.28: tool buttons were reparented to self.view long ago; the legacy
     // bottomBar layout must NOT write their frames (y=8 in bar coordinates
     // became y=8 on screen). During a long-press drag the floating layout
     // below skipped the dragged button, so it stayed at the top and then
@@ -308,10 +337,12 @@
 
 - (void)sizeSliderChanged {
     self.toolScales[@(self.tool)] = @(self.sizeSlider.value);
-    [self saveSpecs];
+    // v5.51: specs persisted once on touch-up, not per tick.
+    if (!self.sliderPreview) [self saveSpecs];
     if (self.selectedIndex >= 0 && self.selectedIndex < (NSInteger)self.elements.count) {
         NSMutableDictionary *el = self.elements[self.selectedIndex];
         if ([el[@"type"] integerValue] == self.tool) {
+            CGRect oldRect = [self boundsOfElement:el];
             el[@"scale"] = @([self currentScale]);
             if (self.tool == TMToolNumber) {
                 // Growing a label parked at an edge must not push part of
@@ -320,9 +351,14 @@
                     [self clampedNumberCenter:[el[@"center"] CGPointValue]
                                         scale:[self currentScale]]];
             }
-            self.cacheDirty = YES;
-    self.lastDragBounds = CGRectNull;
-            [self.overlay setNeedsDisplay];
+            if (self.sliderPreview) {
+                [self schedulePreviewRedrawFromRect:oldRect
+                                             toRect:[self boundsOfElement:el]];
+            } else {
+                self.cacheDirty = YES;
+                self.lastDragBounds = CGRectNull;
+                [self.overlay setNeedsDisplay];
+            }
         }
     }
 }
@@ -1431,11 +1467,27 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                                    pad:(CGFloat)pad {
     CGFloat r, g, b, a;
     [strokeColor getRed:&r green:&g blue:&b alpha:&a];
-    NSString *key = [NSString stringWithFormat:@"%@|%.1f|%.3f,%.3f,%.3f|%.2f",
-                     string, font.pointSize, r, g, b, radius];
-    UIImage *cached = self.textOutlineCache[key];
+    // v5.51: while a slider is dragging, stamp at display resolution
+    // (image px -> screen px is zoomScale * screenScale; 0.75x of
+    // that is plenty for a moving preview) with the radius quantized
+    // to 0.5px so slow drags hit the preview cache. Touch-up
+    // re-renders at full resolution with the exact radius.
+    BOOL preview = self.sliderPreview;
+    CGFloat renderScale = 1.0;
+    if (preview) {
+        CGFloat displayScale = self.scrollView.zoomScale *
+                               [UIScreen mainScreen].scale;
+        renderScale = MAX(0.2, MIN(1.0, displayScale * 0.75));
+        radius = round(radius * 2.0) / 2.0;
+        if (radius < 0.25) return nil;
+    }
+    NSMutableDictionary<NSString *, UIImage *> *cache =
+        preview ? self.previewOutlineCache : self.textOutlineCache;
+    NSString *key = [NSString stringWithFormat:@"%@|%.1f|%.3f,%.3f,%.3f|%.2f|%.2f",
+                     string, font.pointSize, r, g, b, radius, renderScale];
+    UIImage *cached = cache[key];
     if (cached) return cached;
-    if (self.textOutlineCache.count > 64) [self.textOutlineCache removeAllObjects];
+    if (cache.count > (preview ? 32 : 64)) [cache removeAllObjects];
 
     CGSize canvas = CGSizeMake(ceil(textSize.width + pad * 2),
                                ceil(textSize.height + pad * 2));
@@ -1443,7 +1495,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     UIGraphicsImageRendererFormat *format =
         [UIGraphicsImageRendererFormat preferredFormat];
     format.opaque = NO;
-    format.scale = 1.0; // element coords are already image pixels
+    format.scale = renderScale; // 1.0 = image pixels; <1 in preview
     UIGraphicsImageRenderer *renderer =
         [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format];
     // Pre-render the text once in the stroke colour (alpha is always
@@ -1462,12 +1514,18 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }];
     if (!stamp) return nil;
     UIImage *outline = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        // Preview: two rings, direction count by display-px arc
+        // length (<= ~57 blits vs ~250 at full quality).
         CGFloat fractions[] = {1.0, 0.7, 0.4};
-        for (NSInteger ring = 0; ring < 3; ring++) {
-            CGFloat rr = radius * fractions[ring];
+        NSInteger rings = preview ? 2 : 3;
+        for (NSInteger ring = 0; ring < rings; ring++) {
+            CGFloat rr = radius * (preview && ring == 1 ? 0.5
+                                                         : fractions[ring]);
             if (rr < 0.3) continue;
-            NSInteger count = (NSInteger)ceil(2.0 * M_PI * rr);
-            count = MAX(24, MIN(160, count));
+            NSInteger count = (NSInteger)ceil(2.0 * M_PI * rr *
+                                              (preview ? renderScale : 1.0));
+            count = preview ? MAX(16, MIN(40, count))
+                            : MAX(24, MIN(160, count));
             for (NSInteger i = 0; i < count; i++) {
                 CGFloat ang = i * 2.0 * M_PI / count;
                 [stamp drawAtPoint:CGPointMake(pad + cos(ang) * rr,
@@ -1476,7 +1534,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         }
         [stamp drawAtPoint:CGPointMake(pad, pad)];
     }];
-    if (outline) self.textOutlineCache[key] = outline;
+    if (outline) cache[key] = outline;
     return outline;
 }
 
@@ -1752,24 +1810,40 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 // preview element is drawn live — full-scene redraw per touch move was
 // the spotlight lag.
 - (void)ensureSceneCache {
+    [self ensureSceneCacheExcluding:self.movingIndex];
+}
+
+- (void)ensureSceneCacheExcluding:(NSInteger)excluded {
     if (!self.cacheDirty && self.sceneCache &&
-        self.cacheExcludedIndex == self.movingIndex) return;
+        self.cacheExcludedIndex == excluded) return;
     CGSize size = self.contentView.bounds.size;
     if (size.width < 1 || size.height < 1) return;
     CGFloat cacheScale = MIN(1.0, self.overlay.contentScaleFactor);
     UIGraphicsBeginImageContextWithOptions(size, NO, cacheScale);
     [self drawSceneInContext:UIGraphicsGetCurrentContext() size:size
-                   excluding:self.movingIndex
+                   excluding:excluded
                 excludeSpots:(self.tool == TMToolSpotlight)
               includePreview:NO];
     self.sceneCache = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     self.cacheDirty = NO;
-    self.cacheExcludedIndex = self.movingIndex;
+    self.cacheExcludedIndex = excluded;
 }
 
 - (void)drawOverlayInContext:(CGContextRef)ctx size:(CGSize)size {
     if (!self.image) return;
+    // v5.51: slider preview reuses the drag path — cached static
+    // scene (selected element excluded) + the element drawn live,
+    // clipped by UIKit to the invalidated dirty rect.
+    if (self.sliderPreview && self.selectedIndex >= 0 &&
+        self.selectedIndex < (NSInteger)self.elements.count) {
+        [self ensureSceneCacheExcluding:self.selectedIndex];
+        [self.sceneCache drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        [self drawElement:self.elements[self.selectedIndex]
+                inContext:ctx size:size];
+        [self drawEditHandlesInContext:ctx];
+        return;
+    }
     BOOL dragging = (self.previewElement != nil || self.movingIndex >= 0);
     if (!dragging) {
         [self drawSceneInContext:ctx size:size excluding:-1

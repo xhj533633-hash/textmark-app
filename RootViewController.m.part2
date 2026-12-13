@@ -1,4 +1,5 @@
-frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
                                       b.size.width - 28, bottomH);
     UIView *bb = self.bottomBar.contentView;
     CGFloat bw = bb.bounds.size.width;
@@ -695,8 +696,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (type == TMToolText && [el[@"strokeRGBA"] isKindOfClass:[NSArray class]]) {
         // v5.48: fused outline ring extends past the text rect.
         CGFloat w = el[@"strokeWidth"]
-            ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 16;
-        pad += [self fontSizeForElement:el] * (w / 200.0 + 0.06);
+            ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 22;
+        pad += [self outlineRadiusForWidth:w
+                                  fontSize:[self fontSizeForElement:el]]
+             + [self fontSizeForElement:el] * 0.06;
     }
     return CGRectInset(bounds, -pad, -pad);
 }
@@ -1405,6 +1408,17 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 }
 
 
+// v5.49: slider (0..40, continuous) -> outline dilation radius in
+// image pixels. Square curve so the front of the slider is fine:
+// radius = fontSize * 12% * (w/40)^2. w=14 -> 1.5% of font size
+// (hairline rim), default w=22 -> 3.6%, w=40 -> 12% (sticker edge).
+// The old linear w/200 mapping put the default at 8% already, so a
+// slight drag filled the counters and read as a solid white block.
+- (CGFloat)outlineRadiusForWidth:(CGFloat)w fontSize:(CGFloat)fontSize {
+    CGFloat t = MAX(0, MIN(40, w)) / 40.0;
+    return fontSize * 0.12 * t * t;
+}
+
 // v5.48: sticker-style outline — the whole text silhouette dilated by
 // `radius`, so neighbouring strokes/characters fuse and only the outer
 // ring shows (unlike NSStrokeWidth, which outlines every stroke).
@@ -1589,11 +1603,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         };
         if ([el[@"strokeRGBA"] isKindOfClass:[NSArray class]]) {
             // v5.48: outline is one fused ring around the whole text
-            // (sticker style), not per-stroke. Width slider keeps the
-            // v5.47 mapping: visible rim = fontSize * width / 200.
+            // (sticker style), not per-stroke. v5.49: radius via the
+            // square-curve mapping (see outlineRadiusForWidth:).
             CGFloat strokeWidth = el[@"strokeWidth"]
-                ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 16;
-            CGFloat radius = fontSize * strokeWidth / 200.0;
+                ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 22;
+            CGFloat radius = [self outlineRadiusForWidth:strokeWidth
+                                                fontSize:fontSize];
             if (radius > 0.25) {
                 CGFloat pad = radius + fontSize * 0.06;
                 UIImage *outline = [self textOutlineImageForString:el[@"string"]

@@ -980,11 +980,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self.optionsPanel.contentView addSubview:self.editContentField];
     self.textBGRGBA = [[NSUserDefaults standardUserDefaults] arrayForKey:@"tm_text_bg_rgba"];
     self.textStrokeRGBA = [[NSUserDefaults standardUserDefaults] arrayForKey:@"tm_text_stroke_rgba"];
-    // v5.47: outline width spec, default 16 (the old fixed value).
+    // v5.47: outline width spec. v5.49: default 22 on the square
+    // curve = rim of ~3.6% of font size (fine outline).
     NSUserDefaults *specDefaults = [NSUserDefaults standardUserDefaults];
     self.textStrokeWidth = [specDefaults objectForKey:@"tm_text_stroke_width"]
         ? MAX(0, MIN(40, [specDefaults doubleForKey:@"tm_text_stroke_width"]))
-        : 16;
+        : 22;
     self.fontColorLabel = [[UILabel alloc] init];
     self.fontColorLabel.text = @"字色";
     self.fontColorLabel.font = [UIFont systemFontOfSize:13];
@@ -1672,7 +1673,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
             if (self.textStrokeRGBA) {
                 // Old elements carry no width: they were drawn at 16.
                 self.textStrokeWidth = el[@"strokeWidth"]
-                    ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 16;
+                    ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 22;
             }
             [self syncStrokeDots];
             self.editContentField.text = el[@"string"];
@@ -1903,5 +1904,3 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
     self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
 
-    CGFloat bottomH = 166;
-    self.bottomBar.

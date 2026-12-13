@@ -1,3 +1,69 @@
+    }
+    for (NSUInteger i = 0; toolRowSane && i < self.toolButtons.count; i++) {
+        CGFloat cx = [self tmToolSlotCenterX:(NSInteger)i];
+        CGFloat iconY = [self tmToolIconCenterY];
+        if (self.toolButtons[i] != self.draggedToolButton) {
+            // Center + bounds, not frame: a press/drag scale transform may
+            // be active, and frame writes under a transform distort y.
+            // Hit area = full slot x 56 (HIG default target 44x44).
+            self.toolButtons[i].bounds = CGRectMake(0, 0, itemW, 56);
+            self.toolButtons[i].center = CGPointMake(cx, iconY);
+            // v5.34: icon+label group centered in the 64-high capsule.
+            // Measured on device (v5.33): icon top margin ~21.7, label
+            // bottom margin ~11.7, so shift the whole group up 5pt for
+            // ~16.7 top and bottom.
+            self.toolButtons[i].imageView.transform =
+                CGAffineTransformMakeTranslation(0, -16);
+        } else {
+            // Dragged button: x follows the finger inside the capsule,
+            // y locked to the capsule row.
+            UIButton *dragged = self.toolButtons[i];
+            dragged.center = CGPointMake(dragged.center.x, iconY);
+            cx = dragged.center.x;
+        }
+        self.toolLabels[i].frame = CGRectMake(cx - itemW / 2, rowY + 35, itemW, 16);
+    }
+    // Selection pill: layout snaps it (rotation / form size / first
+    // placement); tool switches animate it via tmFlowSelectionPillAnimated.
+    if (toolRowSane && self.selectionPill && !self.selectionPillAnimating &&
+        !(self.draggedToolButton &&
+          self.draggedToolButton.tag - 300 == self.tool)) {
+        self.selectionPill.frame =
+            [self tmSelectionPillFrameForSlot:[self tmSelectedSlot]];
+        self.selectionPillPlaced = YES;
+    }
+    // Undo above the capsule's right end
+    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, rowY - 56, 48, 48);
+    self.undoPillButton.frame = self.undoGlass.bounds;
+
+    // Options panel above the tool row
+    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
+    BOOL isText = (self.tool == TMToolText);
+    CGFloat panelW = b.size.width - 16;
+    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
+    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above capsule
+    CGFloat colorX = isText ? 54 : 16;
+    self.fontColorLabel.hidden = !isText;
+    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].hidden = !hasColor;
+        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
+    }
+    self.paletteButton.hidden = !hasColor;
+    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
+    // Background row (text only): none / white / black / yellow / library
+    self.bgColorLabel.hidden = !isText;
+    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;
+        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
+    }
+    self.bgPaletteButton.hidden = !isText;
+    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
+    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
     self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
     CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
     self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
@@ -402,10 +468,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 label.alpha = 1;
             } completion:nil];
         }
-        self.selectionPill.alpha = 0;
-        [self tmSmoothAnimate:0.55 delay:0.14 animations:^{
-            self.selectionPill.alpha = 1;
-        } completion:nil];
+        if (!self.usingGlassContainer) {
+            // Glass lens: never animate alpha (breaks the material).
+            self.selectionPill.alpha = 0;
+            [self tmSmoothAnimate:0.55 delay:0.14 animations:^{
+                self.selectionPill.alpha = 1;
+            } completion:nil];
+        }
     }
 
     self.statusLabel.text = @"识别文字中…";

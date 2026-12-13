@@ -3,6 +3,7 @@
 #import <Photos/Photos.h>
 #import <PhotosUI/PhotosUI.h>
 #import <CoreImage/CoreImage.h>
+#import <objc/message.h>
 
 typedef NS_ENUM(NSInteger, TMTool) {
     TMToolHighlight = 0,
@@ -101,6 +102,77 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     return view;
 }
 
+// v5.35: native Liquid Glass container route. Glass cannot sample
+// glass, so adjacent glass views must share one UIGlassContainerEffect
+// container to merge/morph correctly (spacing = merge distance).
+// All reflective: old SDK / older OS falls back to the gray pill.
+static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
+    if (UIAccessibilityIsReduceTransparencyEnabled()) return nil;
+    Class containerClass = NSClassFromString(@"UIGlassContainerEffect");
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    if (!containerClass || !glassClass) return nil;
+    id container = [[containerClass alloc] init];
+    if (!container) return nil;
+    if ([container respondsToSelector:NSSelectorFromString(@"setSpacing:")]) {
+        [container setValue:@(spacing) forKey:@"spacing"];
+    }
+    UIVisualEffectView *view =
+        [[UIVisualEffectView alloc] initWithEffect:container];
+    view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    view.clipsToBounds = NO; // morphing glass may breathe past bounds
+    view.contentView.clipsToBounds = NO;
+    return view;
+}
+
+// One glass child for inside the container (capsule / selection lens).
+static UIVisualEffectView *TMMakeGlassChildView(CGFloat cornerRadius,
+                                                 BOOL interactive,
+                                                 UIColor *tint) {
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    if (!glassClass) return nil;
+    id glass = [[glassClass alloc] init];
+    if (!glass) return nil;
+    if ([glass respondsToSelector:NSSelectorFromString(@"setStyle:")]) {
+        [glass setValue:@0 forKey:@"style"]; // regular
+    }
+    if ([glass respondsToSelector:NSSelectorFromString(@"setInteractive:")]) {
+        [glass setValue:@(interactive) forKey:@"interactive"];
+    }
+    if (tint && [glass respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
+        [glass setValue:tint forKey:@"tintColor"];
+    }
+    UIVisualEffectView *view =
+        [[UIVisualEffectView alloc] initWithEffect:glass];
+    view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    view.layer.cornerRadius = cornerRadius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.clipsToBounds = YES;
+    view.contentView.layer.cornerRadius = cornerRadius;
+    view.contentView.layer.cornerCurve = kCACornerCurveContinuous;
+    view.contentView.clipsToBounds = YES;
+    return view;
+}
+
+// System capsule corner configuration when available (reflective),
+// else full-radius continuous corners.
+static void TMApplyCapsuleCorner(UIView *view, CGFloat radius) {
+    Class configClass = NSClassFromString(@"UICornerConfiguration");
+    id config = nil;
+    if (configClass) {
+        SEL capsuleSel = NSSelectorFromString(@"capsuleConfiguration");
+        if ([configClass respondsToSelector:capsuleSel]) {
+            config = ((id (*)(id, SEL))objc_msgSend)(configClass, capsuleSel);
+        }
+    }
+    if (config &&
+        [view respondsToSelector:NSSelectorFromString(@"setCornerConfiguration:")]) {
+        [view setValue:config forKey:@"cornerConfiguration"];
+        return;
+    }
+    view.layer.cornerRadius = radius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+}
+
 @class TMOverlayView;
 @protocol TMOverlayDelegate <NSObject>
 - (void)overlayTouchesBegan:(CGPoint)point;
@@ -175,6 +247,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, assign) BOOL needsFit;
 @property (nonatomic, assign) CGSize lastLayoutSize;
 @property (nonatomic, strong) UIVisualEffectView *toolBar;
+@property (nonatomic, strong) UIVisualEffectView *capsuleGlass; // v5.35 container child
+@property (nonatomic, assign) BOOL usingGlassContainer;
 @property (nonatomic, strong) UIVisualEffectView *optionsPanel;
 @property (nonatomic, strong) UIVisualEffectView *undoGlass;
 @property (nonatomic, assign) BOOL optionsOpen;
@@ -826,16 +900,43 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.contextPill.hidden = YES;
     // v5.33: floating glass capsule, 64 high (HIG tab bar floats above
     // content on Liquid Glass); radius = half height.
-    self.toolBar = TMMakeGlassView(32);
-    [self.view addSubview:self.toolBar];
-    // Single selection pill that flows between tools. Full pill radius
-    // (half its height), continuous curve, monochrome gray fill.
-    self.selectionPill = [[UIView alloc] init];
-    self.selectionPill.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.08];
-    self.selectionPill.layer.cornerRadius = 28;
-    self.selectionPill.layer.cornerCurve = kCACornerCurveContinuous;
-    self.selectionPill.userInteractionEnabled = NO;
-    [self.view addSubview:self.selectionPill];
+    // v5.35: native route — UIGlassContainerEffect container holding
+    // the capsule glass + selection lens glass, so the lens merges
+    // and morphs with the capsule like the system tab bar. Icons and
+    // labels stay on top in self.view. Falls back to the v5.33 gray
+    // pill when the container class is unavailable.
+    UIVisualEffectView *glassContainer = TMMakeGlassContainerView(16);
+    UIVisualEffectView *capsuleChild = glassContainer
+        ? TMMakeGlassChildView(32, NO,
+              [UIColor colorWithWhite:1.0 alpha:0.03]) : nil;
+    UIVisualEffectView *lensChild = glassContainer
+        ? TMMakeGlassChildView(28, YES,
+              [UIColor colorWithWhite:0.6 alpha:0.15]) : nil;
+    if (glassContainer && capsuleChild && lensChild) {
+        self.usingGlassContainer = YES;
+        self.toolBar = glassContainer;
+        [self.view addSubview:self.toolBar];
+        self.capsuleGlass = capsuleChild;
+        TMApplyCapsuleCorner(self.capsuleGlass, 32);
+        [self.toolBar.contentView addSubview:self.capsuleGlass];
+        self.selectionPill = lensChild;
+        TMApplyCapsuleCorner(self.selectionPill, 28);
+        self.selectionPill.userInteractionEnabled = NO;
+        [self.toolBar.contentView addSubview:self.selectionPill];
+    } else {
+        self.usingGlassContainer = NO;
+        self.toolBar = TMMakeGlassView(32);
+        [self.view addSubview:self.toolBar];
+        // Single selection pill that flows between tools. Full pill
+        // radius (half its height), continuous curve, gray fill.
+        self.selectionPill = [[UIView alloc] init];
+        self.selectionPill.backgroundColor =
+            [UIColor colorWithWhite:0.0 alpha:0.08];
+        self.selectionPill.layer.cornerRadius = 28;
+        self.selectionPill.layer.cornerCurve = kCACornerCurveContinuous;
+        self.selectionPill.userInteractionEnabled = NO;
+        [self.view addSubview:self.selectionPill];
+    }
     for (UIButton *button in self.toolButtons) {
         [button removeFromSuperview];
         // v5.32: no ring, no border, no per-tool glass circle (that pair
@@ -1005,6 +1106,17 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 
 - (void)toolPressDown:(UIButton *)button {
     if ([self tmReduceMotion] || button == self.draggedToolButton) return;
+    if (self.usingGlassContainer && button.tag - 300 == self.tool &&
+        !self.selectionPillAnimating) {
+        [UIView animateWithDuration:0.25 delay:0
+             usingSpringWithDamping:0.7 initialSpringVelocity:0
+                            options:UIViewAnimationOptionAllowUserInteraction |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            self.selectionPill.transform =
+                CGAffineTransformMakeScale(1.05, 1.08);
+        } completion:nil];
+    }
     [UIView animateWithDuration:0.2 delay:0
          usingSpringWithDamping:1.0 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction |
@@ -1017,6 +1129,16 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 - (void)toolPressUp:(UIButton *)button {
     // Long-press drag owns the transform (scale 1.15) while it runs.
     if (button == self.draggedToolButton) return;
+    if (self.usingGlassContainer && button.tag - 300 == self.tool &&
+        !self.selectionPillAnimating) {
+        [UIView animateWithDuration:0.35 delay:0
+             usingSpringWithDamping:0.75 initialSpringVelocity:0
+                            options:UIViewAnimationOptionAllowUserInteraction |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            self.selectionPill.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
     if ([self tmReduceMotion]) { button.transform = CGAffineTransformIdentity; return; }
     [UIView animateWithDuration:0.35 delay:0
          usingSpringWithDamping:0.8 initialSpringVelocity:0
@@ -1094,8 +1216,14 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     CGRect capsule = [self tmCapsuleFrame];
     CGFloat itemW = [self tmToolItemWidth];
     CGFloat cx = [self tmToolSlotCenterX:slot];
-    return CGRectMake(cx - itemW / 2 + 3, capsule.origin.y + 4,
-                      itemW - 6, capsule.size.height - 8);
+    CGRect frame = CGRectMake(cx - itemW / 2 + 3, capsule.origin.y + 4,
+                              itemW - 6, capsule.size.height - 8);
+    if (self.usingGlassContainer) {
+        // Pill lives in the container's contentView: capsule-local.
+        frame.origin.x -= capsule.origin.x;
+        frame.origin.y -= capsule.origin.y;
+    }
+    return frame;
 }
 // v5.33: liquid flow — one pill springs to the new tool with a slight
 // stretch that rebounds (Easeout spring, damping 0.82). Reduce Motion
@@ -1131,6 +1259,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
                     [self tmSelectionPillFrameForSlot:[self tmSelectedSlot]];
         }
     }];
+    if (self.usingGlassContainer) return; // container morphs the lens
     [UIView animateKeyframesWithDuration:0.45 delay:0
                                  options:UIViewKeyframeAnimationOptionAllowUserInteraction
                               animations:^{
@@ -1171,7 +1300,9 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
             [self.selectionPill.layer removeAllAnimations];
             self.selectionPillAnimating = NO;
             self.selectionPill.transform = CGAffineTransformIdentity;
-            self.selectionPill.center = CGPointMake(clampedX,
+            CGFloat pillX = clampedX - (self.usingGlassContainer
+                                        ? [self tmCapsuleFrame].origin.x : 0);
+            self.selectionPill.center = CGPointMake(pillX,
                                                     self.selectionPill.center.y);
         }
         NSInteger slot = (NSInteger)floor((point.x - 16) / itemW);
@@ -1652,73 +1783,10 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
     if (toolRowSane) {
         self.toolBar.frame = capsule;
+        if (self.usingGlassContainer) {
+            self.capsuleGlass.frame = self.toolBar.bounds;
+        }
         UIView *capsuleSheen = [self.toolBar.contentView viewWithTag:999];
         capsuleSheen.frame = CGRectMake(0, 0, capsule.size.width,
                                         capsule.size.height * 0.55);
         capsuleSheen.layer.sublayers.firstObject.frame = capsuleSheen.bounds;
-    }
-    for (NSUInteger i = 0; toolRowSane && i < self.toolButtons.count; i++) {
-        CGFloat cx = [self tmToolSlotCenterX:(NSInteger)i];
-        CGFloat iconY = [self tmToolIconCenterY];
-        if (self.toolButtons[i] != self.draggedToolButton) {
-            // Center + bounds, not frame: a press/drag scale transform may
-            // be active, and frame writes under a transform distort y.
-            // Hit area = full slot x 56 (HIG default target 44x44).
-            self.toolButtons[i].bounds = CGRectMake(0, 0, itemW, 56);
-            self.toolButtons[i].center = CGPointMake(cx, iconY);
-            // v5.34: icon+label group centered in the 64-high capsule.
-            // Measured on device (v5.33): icon top margin ~21.7, label
-            // bottom margin ~11.7, so shift the whole group up 5pt for
-            // ~16.7 top and bottom.
-            self.toolButtons[i].imageView.transform =
-                CGAffineTransformMakeTranslation(0, -16);
-        } else {
-            // Dragged button: x follows the finger inside the capsule,
-            // y locked to the capsule row.
-            UIButton *dragged = self.toolButtons[i];
-            dragged.center = CGPointMake(dragged.center.x, iconY);
-            cx = dragged.center.x;
-        }
-        self.toolLabels[i].frame = CGRectMake(cx - itemW / 2, rowY + 35, itemW, 16);
-    }
-    // Selection pill: layout snaps it (rotation / form size / first
-    // placement); tool switches animate it via tmFlowSelectionPillAnimated.
-    if (toolRowSane && self.selectionPill && !self.selectionPillAnimating &&
-        !(self.draggedToolButton &&
-          self.draggedToolButton.tag - 300 == self.tool)) {
-        self.selectionPill.frame =
-            [self tmSelectionPillFrameForSlot:[self tmSelectedSlot]];
-        self.selectionPillPlaced = YES;
-    }
-    // Undo above the capsule's right end
-    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, rowY - 56, 48, 48);
-    self.undoPillButton.frame = self.undoGlass.bounds;
-
-    // Options panel above the tool row
-    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
-    BOOL isText = (self.tool == TMToolText);
-    CGFloat panelW = b.size.width - 16;
-    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
-    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above capsule
-    CGFloat colorX = isText ? 54 : 16;
-    self.fontColorLabel.hidden = !isText;
-    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
-    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
-        self.colorButtons[i].hidden = !hasColor;
-        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
-    }
-    self.paletteButton.hidden = !hasColor;
-    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
-    // Background row (text only): none / white / black / yellow / library
-    self.bgColorLabel.hidden = !isText;
-    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
-    self.bgNoneButton.hidden = !isText;
-    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
-    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
-        self.bgColorButtons[i].hidden = !isText;
-        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
-    }
-    self.bgPaletteButton.hidden = !isText;
-    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
-    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
-    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);

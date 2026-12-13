@@ -1,9 +1,3 @@
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
-                                      b.size.width - 28, bottomH);
-    UIView *bb = self.bottomBar.contentView;
-    CGFloat bw = bb.bounds.size.width;
-    // v5.28: tool buttons were reparented to self.view long ago; the legacy
     // bottomBar layout must NOT write their frames (y=8 in bar coordinates
     // became y=8 on screen). During a long-press drag the floating layout
     // below skipped the dragged button, so it stayed at the top and then
@@ -1419,11 +1413,16 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     return fontSize * 0.12 * t * t;
 }
 
-// v5.48: sticker-style outline — the whole text silhouette dilated by
-// `radius`, so neighbouring strokes/characters fuse and only the outer
-// ring shows (unlike NSStrokeWidth, which outlines every stroke).
-// Returns a stroke-coloured image of `textSize` expanded by `pad` on
-// every side; cached per string/font/colour/width.
+// v5.50: sticker-style outline by offset stamping — the text is drawn
+// in the stroke colour at many offsets on rings of radius <= `radius`,
+// so neighbouring strokes/characters fuse and only the outer ring
+// shows (unlike NSStrokeWidth, which outlines every stroke). The
+// v5.48/v5.49 CIMorphologyMaximum dilation filled the whole mask
+// bounds on device (slight slider move -> solid block), so morphology
+// is gone; stamping expands the silhouette by exactly `radius` and
+// grows continuously from a hairline. Returns a stroke-coloured image
+// of `textSize` expanded by `pad` on every side; cached per
+// string/font/colour/width.
 - (UIImage *)textOutlineImageForString:(NSString *)string
                                   font:(UIFont *)font
                               textSize:(CGSize)textSize
@@ -1447,50 +1446,35 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     format.scale = 1.0; // element coords are already image pixels
     UIGraphicsImageRenderer *renderer =
         [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format];
-    NSDictionary *maskAttrs = @{
+    // Pre-render the text once in the stroke colour (alpha is always
+    // 1 for stroke colours), then blit it at ring offsets. Direction
+    // count keeps arc spacing ~1px so the rim has no scallops; inner
+    // rings fill concave notches the outer ring leaves.
+    NSDictionary *stampAttrs = @{
         NSFontAttributeName: font,
-        NSForegroundColorAttributeName: [UIColor whiteColor],
+        NSForegroundColorAttributeName: strokeColor,
     };
-    UIImage *mask = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-        [string drawInRect:CGRectMake(pad, pad, textSize.width, textSize.height)
-            withAttributes:maskAttrs];
+    UIGraphicsImageRenderer *stampRenderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:textSize format:format];
+    UIImage *stamp = [stampRenderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        [string drawInRect:CGRectMake(0, 0, textSize.width, textSize.height)
+            withAttributes:stampAttrs];
     }];
-
-    UIImage *dilated = nil;
-    if (mask.CGImage) {
-        static CIContext *ciContext;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            ciContext = [CIContext contextWithOptions:nil];
-        });
-        CIImage *ci = [CIImage imageWithCGImage:mask.CGImage];
-        CIFilter *filter = [CIFilter filterWithName:@"CIMorphologyMaximum"];
-        [filter setValue:ci forKey:kCIInputImageKey];
-        [filter setValue:@(radius) forKey:@"inputRadius"];
-        CIImage *output = filter.outputImage;
-        if (output) {
-            CGImageRef cg = [ciContext createCGImage:output fromRect:ci.extent];
-            if (cg) {
-                dilated = [UIImage imageWithCGImage:cg];
-                CGImageRelease(cg);
+    if (!stamp) return nil;
+    UIImage *outline = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        CGFloat fractions[] = {1.0, 0.7, 0.4};
+        for (NSInteger ring = 0; ring < 3; ring++) {
+            CGFloat rr = radius * fractions[ring];
+            if (rr < 0.3) continue;
+            NSInteger count = (NSInteger)ceil(2.0 * M_PI * rr);
+            count = MAX(24, MIN(160, count));
+            for (NSInteger i = 0; i < count; i++) {
+                CGFloat ang = i * 2.0 * M_PI / count;
+                [stamp drawAtPoint:CGPointMake(pad + cos(ang) * rr,
+                                               pad + sin(ang) * rr)];
             }
         }
-    }
-    if (!dilated) {
-        // Fallback: stamp the mask in a ring of offsets (approximate fuse).
-        dilated = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-            for (NSInteger i = 0; i < 24; i++) {
-                CGFloat ang = i * M_PI / 12.0;
-                [mask drawAtPoint:CGPointMake(cos(ang) * radius, sin(ang) * radius)];
-            }
-            [mask drawAtPoint:CGPointZero];
-        }];
-    }
-    UIImage *outline = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-        [strokeColor setFill];
-        UIRectFill(CGRectMake(0, 0, canvas.width, canvas.height));
-        CGContextSetBlendMode(rc.CGContext, kCGBlendModeDestinationIn);
-        [dilated drawInRect:CGRectMake(0, 0, canvas.width, canvas.height)];
+        [stamp drawAtPoint:CGPointMake(pad, pad)];
     }];
     if (outline) self.textOutlineCache[key] = outline;
     return outline;

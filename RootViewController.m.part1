@@ -1904,3 +1904,9 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
     self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
 
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+                                      b.size.width - 28, bottomH);
+    UIView *bb = self.bottomBar.contentView;
+    CGFloat bw = bb.bounds.size.width;
+    // v5.28: tool buttons were reparented to self.view long ago; the legacy

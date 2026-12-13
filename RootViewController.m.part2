@@ -1,3 +1,9 @@
+        [self.emptyView addSubview:glass];
+        UIButton *button = [self makeGlassButton:titles[i]
+                                          action:NSSelectorFromString(actions[i])];
+        button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        if (i == 0) {
+            glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
             [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         }
         button.tag = 420 + (NSInteger)i;
@@ -193,22 +199,43 @@
     }
 }
 
+// v5.42: usable editing area = full height from just under the top
+// X/save glass row (safe.top + 6, 48 tall) to 10pt above the tab
+// bar. No reserved blank for the panel/undo circles -- they float
+// over the image.
+- (void)tmVisibleTop:(CGFloat *)top bottom:(CGFloat *)bottom {
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat t = self.view.safeAreaInsets.top + 58;
+    CGFloat b = [self tmCapsuleFrame].origin.y - 10;
+    if (b - t < 100) { t = 0; b = h; } // degenerate early layout
+    if (top) *top = t;
+    if (bottom) *bottom = b;
+}
+
 - (void)centerContent {
     CGSize boundsSize = self.scrollView.bounds.size;
-    CGSize contentSize = self.scrollView.contentSize;
-    CGFloat topVisible = self.view.safeAreaInsets.top + 4;
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
-    if (bottomVisible < 100) bottomVisible = boundsSize.height - 84;
+    // v5.42 fix: contentSize is in unzoomed image pixels. Centering
+    // must use the on-screen (zoomed) size -- with raw pixels every
+    // real photo looked "taller than the screen", fell into the
+    // zero-inset branch and sat flush against the top.
+    CGFloat zoom = self.scrollView.zoomScale > 0 ? self.scrollView.zoomScale : 1;
+    CGSize contentSize = CGSizeMake(self.scrollView.contentSize.width * zoom,
+                                    self.scrollView.contentSize.height * zoom);
+    CGFloat topVisible, bottomVisible;
+    [self tmVisibleTop:&topVisible bottom:&bottomVisible];
     CGFloat availH = MAX(100.0, bottomVisible - topVisible);
     CGFloat insetX = MAX(0, (boundsSize.width - contentSize.width) / 2);
     CGFloat insetTop, insetBottom;
     if (contentSize.height <= availH) {
-        insetTop = topVisible + (availH - contentSize.height) / 2;
-        insetBottom = (boundsSize.height - bottomVisible) + (availH - contentSize.height) / 2;
+        // Bottom-anchored: image bottom sits 10pt above the tab bar
+        // (bottomVisible), any leftover space goes on top. At fit
+        // zoom a tall image fills availH exactly, so top lands just
+        // under the X/save row and bottom hugs the tab bar.
+        insetTop = bottomVisible - contentSize.height;
+        insetBottom = boundsSize.height - bottomVisible;
     } else {
         // v5.27: zoomed content may slide under the floating glass
         // controls (that's what makes the glass read as glass).
-        // Fit-size content keeps the branch above, so fit feel is same.
         insetTop = 0;
         insetBottom = 0;
     }
@@ -216,9 +243,8 @@
 }
 
 - (CGFloat)visibleHeight {
-    CGFloat topVisible = self.view.safeAreaInsets.top + 4;
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
-    if (bottomVisible < 100) bottomVisible = self.view.bounds.size.height - 84;
+    CGFloat topVisible, bottomVisible;
+    [self tmVisibleTop:&topVisible bottom:&bottomVisible];
     return MAX(100.0, bottomVisible - topVisible);
 }
 

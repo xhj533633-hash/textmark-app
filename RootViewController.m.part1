@@ -314,6 +314,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.scrollView.showsVerticalScrollIndicator = NO;
     self.scrollView.panGestureRecognizer.minimumNumberOfTouches = 2;
     self.scrollView.delaysContentTouches = NO;
+    // v5.42: we compute contentInset ourselves in centerContent;
+    // stop the system adding safe-area insets on top of it.
+    if (@available(iOS 11.0, *)) {
+        self.scrollView.contentInsetAdjustmentBehavior =
+            UIScrollViewContentInsetAdjustmentNever;
+    }
     [self.view addSubview:self.scrollView];
 
     self.contentView = [[UIView alloc] init];
@@ -1802,9 +1808,3 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     for (NSUInteger i = 0; i < titles.count; i++) {
         UIVisualEffectView *glass = TMMakeGlassView(28);
         glass.tag = 410 + (NSInteger)i;
-        [self.emptyView addSubview:glass];
-        UIButton *button = [self makeGlassButton:titles[i]
-                                          action:NSSelectorFromString(actions[i])];
-        button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        if (i == 0) {
-            glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];

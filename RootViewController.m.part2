@@ -1,31 +1,4 @@
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    self.scrollView.frame = b;
-
-    CGFloat topY = safe.top + 6;
-    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
-    UIView *bar = self.topBar.contentView;
-    CGFloat barW = b.size.width - 28;
-    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
-    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
-    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
-    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
-    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
-
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
-                                      b.size.width - 28, bottomH);
-    UIView *bb = self.bottomBar.contentView;
-    CGFloat bw = bb.bounds.size.width;
-    // v5.28: tool buttons were reparented to self.view long ago; the legacy
-    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
-    // became y=8 on screen). During a long-press drag the floating layout
-    // below skipped the dragged button, so it stayed at the top and then
+w skipped the dragged button, so it stayed at the top and then
     // animated back down on release -- the "falls from above" bug.
     self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
     self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
@@ -90,11 +63,21 @@
         [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText;
     CGFloat panelW = b.size.width - 16;
     CGFloat panelH = hasColor ? (isText ? (editingText ? 248 : 196) : 112) : 60;
-    // v5.39: while the keyboard is up the panel rides above it.
+    // v5.39/v5.46: while the keyboard is up the panel bottom sits
+    // 8pt above the keyboard top. The notification frame alone
+    // under-reports third-party keyboards (toolbar row excluded,
+    // extension sheet offset), leaving the content field covered;
+    // keyboardLayoutGuide tracks the real top in view coordinates,
+    // so take whichever top is higher.
     CGFloat panelY = rowY - panelH - 12;
     if (self.keyboardHeight > 0) {
-        panelY = MIN(panelY, b.size.height - self.keyboardHeight - panelH - 12);
-        panelY = MAX(panelY, safe.top + 8);
+        CGFloat kbTop = b.size.height - self.keyboardHeight;
+        if (@available(iOS 15.0, *)) {
+            CGRect guide = self.view.keyboardLayoutGuide.layoutFrame;
+            if (guide.size.height > 0) kbTop = MIN(kbTop, guide.origin.y);
+        }
+        panelY = MIN(panelY, kbTop - panelH - 8);
+        panelY = MAX(panelY, 8);
     }
     self.optionsPanel.frame = CGRectMake(8, panelY, panelW, panelH);
     self.editContentField.hidden = !editingText;

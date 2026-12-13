@@ -1,7 +1,3 @@
-            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        button.tag = 420 + (NSInteger)i;
-        [glass.contentView addSubview:button];
     }
 }
 
@@ -782,10 +778,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (!self.image) return;
     if (self.paletteOpen) {
         [self togglePalette];
+        self.suppressTouchEnd = YES; // v5.46: close-only tap
         return;
     }
     if (self.colorPopoverOpen) {
         [self toggleColorPopover];
+        self.suppressTouchEnd = YES;
         return;
     }
     self.dragStart = point;
@@ -830,6 +828,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
     if (self.optionsOpen) {
         [self hideOptionsPanel];
+        // v5.46: this tap only closes the panel; its touch-end must
+        // not fall through to the text/number add branches.
+        self.suppressTouchEnd = YES;
         return;
     }
 
@@ -1105,7 +1106,11 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                     [self saveSpecs]; // persist the dragged text size
                     [self syncSliderToSelected];
                 }
-            } else if (!self.movedFar) {
+            } else if (!self.movedFar &&
+                       [self elementIndexAtPoint:point
+                                         ofTypes:@[@(TMToolText)]] < 0) {
+                // v5.46: only a tap on blank canvas adds text; a tap
+                // landing on existing text never does.
                 [self addTextAtPoint:point];
             }
             break;

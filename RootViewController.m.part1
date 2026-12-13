@@ -1668,6 +1668,11 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 
 - (void)canvasDoubleTapped:(UITapGestureRecognizer *)recognizer {
     if (!self.image) return;
+    // v5.46: the recognizer fires before overlayTouchesEnded: for the
+    // second tap, and openEditPanelAtPoint: resets movingIndex to -1,
+    // so the trailing touch-end fell into the text tool's add branch
+    // and stacked the 添加文字 alert over the edit panel. Suppress it.
+    self.suppressTouchEnd = YES;
     CGPoint point = [recognizer locationInView:self.overlay];
     // v5.38: double-tap text opens the text options panel (font
     // color / bg color / size slider, live on the element) with an
@@ -1808,3 +1813,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         if (i == 0) {
             glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];

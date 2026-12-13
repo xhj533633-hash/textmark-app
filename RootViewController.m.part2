@@ -1,34 +1,3 @@
-        [self.emptyView addSubview:glass];
-        UIButton *button = [self makeGlassButton:titles[i]
-                                          action:NSSelectorFromString(actions[i])];
-        button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        if (i == 0) {
-            glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        button.tag = 420 + (NSInteger)i;
-        [glass.contentView addSubview:button];
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    self.scrollView.frame = b;
-
-    CGFloat topY = safe.top + 6;
-    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
-    UIView *bar = self.topBar.contentView;
-    CGFloat barW = b.size.width - 28;
-    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
-    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
-    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
-    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
-    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
-
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
                                       b.size.width - 28, bottomH);
     UIView *bb = self.bottomBar.contentView;
     CGFloat bw = bb.bounds.size.width;
@@ -168,7 +137,12 @@
     if (self.image && b.size.width > 0 &&
         (self.needsFit || (sizeChanged && atFitZoom))) {
         self.needsFit = NO;
-        CGSize pixelSize = self.contentView.bounds.size;
+        // v5.43: fit from contentSize (true pixels), never
+        // contentView.bounds -- bounds is transform-sensitive.
+        CGSize pixelSize = self.scrollView.contentSize;
+        if (pixelSize.width <= 0 || pixelSize.height <= 0) {
+            self.needsFit = YES;
+        } else {
         CGFloat fit = MIN(b.size.width / pixelSize.width,
                           [self visibleHeight] / pixelSize.height);
         fit = MIN(fit, 1.0); // never upscale past native pixels
@@ -179,6 +153,7 @@
         self.scrollView.contentOffset = CGPointMake(-self.scrollView.contentInset.left,
                                                      -self.scrollView.contentInset.top);
         [self updateOverlayScale];
+        }
     }
 
     for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
@@ -212,13 +187,13 @@
     if (bottom) *bottom = b;
 }
 
-- (void)centerContent {
+- (UIEdgeInsets)tmContentInsetForZoom:(CGFloat)zoom {
     CGSize boundsSize = self.scrollView.bounds.size;
     // v5.42 fix: contentSize is in unzoomed image pixels. Centering
     // must use the on-screen (zoomed) size -- with raw pixels every
     // real photo looked "taller than the screen", fell into the
     // zero-inset branch and sat flush against the top.
-    CGFloat zoom = self.scrollView.zoomScale > 0 ? self.scrollView.zoomScale : 1;
+    if (zoom <= 0) zoom = 1;
     CGSize contentSize = CGSizeMake(self.scrollView.contentSize.width * zoom,
                                     self.scrollView.contentSize.height * zoom);
     CGFloat topVisible, bottomVisible;
@@ -239,7 +214,12 @@
         insetTop = 0;
         insetBottom = 0;
     }
-    self.scrollView.contentInset = UIEdgeInsetsMake(insetTop, insetX, insetBottom, insetX);
+    return UIEdgeInsetsMake(insetTop, insetX, insetBottom, insetX);
+}
+
+- (void)centerContent {
+    self.scrollView.contentInset =
+        [self tmContentInsetForZoom:self.scrollView.zoomScale];
 }
 
 - (CGFloat)visibleHeight {
@@ -536,6 +516,21 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
     CGSize pixelSize = CGSizeMake(self.image.size.width * self.image.scale,
                                   self.image.size.height * self.image.scale);
+    // v5.43: reset zoom BEFORE touching contentView.frame. The
+    // scroll view zooms by putting a scale transform on contentView;
+    // setting frame under that transform makes UIKit inflate
+    // bounds by 1/oldZoom (frame = bounds * transform), so on
+    // 换图 contentView.bounds ended up several times the real
+    // pixel size. The fit zoom was then computed from that bogus
+    // bounds while centerContent used contentSize -- the two
+    // disagreed, insets ballooned, and the photo landed in the
+    // bottom-right corner mostly off-screen.
+    self.scrollView.minimumZoomScale = 0.01;
+    self.scrollView.maximumZoomScale = 4.0;
+    self.scrollView.zoomScale = 1.0;
+    self.contentView.transform = CGAffineTransformIdentity;
+    self.scrollView.contentInset = UIEdgeInsetsZero;
+    self.scrollView.contentOffset = CGPointZero;
     self.contentView.frame = CGRectMake(0, 0, pixelSize.width, pixelSize.height);
     self.imageView.frame = self.contentView.bounds;
     self.imageView.image = self.image;
@@ -569,11 +564,17 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
 - (void)fitToScreen {
     if (!self.image) return;
-    [self.scrollView setZoomScale:self.scrollView.minimumZoomScale animated:YES];
-    [self centerContent];
-    [self.scrollView setContentOffset:CGPointMake(-self.scrollView.contentInset.left,
-                                                   -self.scrollView.contentInset.top)
-                             animated:YES];
+    // v5.43: compute the inset for the TARGET zoom. Reading
+    // contentInset right after starting an animated zoom gave the
+    // stale pre-animation inset, so the offset landed wrong.
+    CGFloat target = self.scrollView.minimumZoomScale;
+    UIEdgeInsets inset = [self tmContentInsetForZoom:target];
+    [UIView animateWithDuration:0.3 animations:^{
+        self.scrollView.zoomScale = target;
+        self.scrollView.contentInset = inset;
+        self.scrollView.contentOffset =
+            CGPointMake(-inset.left, -inset.top);
+    }];
 }
 
 #pragma mark - OCR

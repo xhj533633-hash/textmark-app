@@ -4,6 +4,9 @@
 #import "../RootViewController.h"
 
 @interface ShareViewController : UIViewController
+@property (nonatomic, strong) RootViewController *editor;
+@property (nonatomic, strong) UIImage *pendingImage;
+@property (nonatomic, assign) BOOL appeared;
 @end
 
 @implementation ShareViewController
@@ -14,6 +17,7 @@
     self.preferredContentSize = [UIScreen mainScreen].bounds.size;
     self.view.backgroundColor = [UIColor whiteColor];
     RootViewController *editor = [[RootViewController alloc] init];
+    self.editor = editor;
     editor.extensionMode = YES;
     __weak typeof(self) weakSelf = self;
     editor.onClose = ^{
@@ -57,7 +61,13 @@
                           completionHandler:^(UIImage *image, NSError *error) {
                     if (!image) return;
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        [editor loadImage:image];
+                        // v5.44: hold the image until the sheet has
+                        // appeared and its bounds/safe area settled.
+                        // Loading in viewDidLoad fitted against the
+                        // pre-settle (taller) sheet geometry, so the
+                        // photo opened oversized.
+                        self.pendingImage = image;
+                        [self loadPendingImageIfReady];
                     });
                 }];
                 return;
@@ -66,9 +76,21 @@
     }
 }
 
-- (void)viewWillLayoutSubviews {
-    [super viewWillLayoutSubviews];
-    self.preferredContentSize = [UIScreen mainScreen].bounds.size;
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    self.appeared = YES;
+    [self loadPendingImageIfReady];
 }
+
+- (void)loadPendingImageIfReady {
+    if (!self.appeared || !self.pendingImage) return;
+    UIImage *image = self.pendingImage;
+    self.pendingImage = nil;
+    [self.editor loadImage:image];
+}
+
+// v5.44: preferredContentSize is set once in viewDidLoad. Writing
+// it on every layout pass fought the system's sheet sizing and
+// kept the editor bounds oscillating while the fit was computed.
 
 @end

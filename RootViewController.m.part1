@@ -1,0 +1,1620 @@
+#import "RootViewController.h"
+#import <Vision/Vision.h>
+#import <Photos/Photos.h>
+#import <PhotosUI/PhotosUI.h>
+#import <CoreImage/CoreImage.h>
+
+typedef NS_ENUM(NSInteger, TMTool) {
+    TMToolHighlight = 0,
+    TMToolRect,
+    TMToolArrow,
+    TMToolText,
+    TMToolBlur,
+    TMToolSpotlight,
+    TMToolNumber,
+};
+
+static NSArray<UIColor *> *TMHighlightColors(void) {
+    return @[
+        [UIColor blackColor],
+        [UIColor whiteColor],
+        [UIColor colorWithRed:1.00 green:0.23 blue:0.19 alpha:1.0], // red
+        [UIColor colorWithRed:1.00 green:0.85 blue:0.20 alpha:1.0], // yellow
+        [UIColor colorWithRed:0.04 green:0.52 blue:1.00 alpha:1.0], // blue
+    ];
+}
+
+static NSArray<NSNumber *> *TMColorToRGBA(UIColor *color) {
+    CGFloat r, g, b, a;
+    [color getRed:&r green:&g blue:&b alpha:&a];
+    return @[@(r), @(g), @(b)];
+}
+
+static UIColor *TMColorFromRGBA(NSArray<NSNumber *> *rgba) {
+    if (rgba.count != 3) return [UIColor redColor];
+    return [UIColor colorWithRed:rgba[0].doubleValue green:rgba[1].doubleValue
+                            blue:rgba[2].doubleValue alpha:1.0];
+}
+
+// Liquid Glass on iOS 26+, material blur fallback.
+static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
+    UIVisualEffect *effect = nil;
+    BOOL usingGlass = NO;
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    if (glassClass) {
+        // UIGlassEffect is created with alloc/init; style is a property
+        // (0 = regular). There is no +effectWithStyle: factory.
+        id glass = [[glassClass alloc] init];
+        if (glass) {
+            if ([glass respondsToSelector:NSSelectorFromString(@"setStyle:")]) {
+                [glass setValue:@0 forKey:@"style"];
+            }
+            if ([glass respondsToSelector:NSSelectorFromString(@"setInteractive:")]) {
+                [glass setValue:@YES forKey:@"interactive"];
+            }
+            if ([glass respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
+                [glass setValue:[UIColor colorWithWhite:1.0 alpha:0.03]
+                         forKey:@"tintColor"];
+            }
+            effect = glass;
+            usingGlass = YES;
+        }
+    }
+    if (!effect) {
+        effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    }
+    UIVisualEffectView *view;
+    if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        view = [[UIVisualEffectView alloc] initWithEffect:nil];
+        view.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+    } else {
+        view = [[UIVisualEffectView alloc] initWithEffect:effect];
+    }
+    view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    view.layer.cornerRadius = cornerRadius;
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    // v5.27: clip the glass itself so the material gets its rounded
+    // refraction edge; shadow is sacrificed (glass edge carries it).
+    view.clipsToBounds = YES;
+    view.contentView.layer.cornerRadius = cornerRadius;
+    view.contentView.layer.cornerCurve = kCACornerCurveContinuous;
+    view.contentView.clipsToBounds = YES;
+    if (!usingGlass) {
+        view.layer.borderWidth = 1;
+        view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.75].CGColor;
+    }
+    view.layer.shadowColor = [UIColor blackColor].CGColor;
+    view.layer.shadowOpacity = 0; // clipped glass cannot cast; edge defines it
+    view.layer.shadowRadius = 14;
+    view.layer.shadowOffset = CGSizeMake(0, 6);
+    // Top highlight sheen, the liquid-glass light catch.
+    UIView *sheen = [[UIView alloc] init];
+    sheen.tag = 999;
+    sheen.userInteractionEnabled = NO;
+    CAGradientLayer *gradient = [CAGradientLayer layer];
+    gradient.colors = @[(id)[UIColor colorWithWhite:1.0 alpha:(usingGlass ? 0.0 : 0.38)].CGColor,
+                        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    gradient.startPoint = CGPointMake(0.5, 0);
+    gradient.endPoint = CGPointMake(0.5, 1);
+    [sheen.layer addSublayer:gradient];
+    [view.contentView insertSubview:sheen atIndex:0];
+    return view;
+}
+
+@class TMOverlayView;
+@protocol TMOverlayDelegate <NSObject>
+- (void)overlayTouchesBegan:(CGPoint)point;
+- (void)overlayTouchesMoved:(CGPoint)point;
+- (void)overlayTouchesEnded:(CGPoint)point;
+@end
+
+@interface TMOverlayView : UIView
+@property (nonatomic, weak) id<TMOverlayDelegate> delegate;
+@property (nonatomic, copy) void (^drawBlock)(CGContextRef ctx, CGSize size);
+@end
+
+@implementation TMOverlayView
+- (void)drawRect:(CGRect)rect {
+    if (self.drawBlock) self.drawBlock(UIGraphicsGetCurrentContext(), self.bounds.size);
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self.delegate overlayTouchesBegan:[touches.anyObject locationInView:self]];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *touch = touches.anyObject;
+    NSArray<UITouch *> *coalesced = [event coalescedTouchesForTouch:touch];
+    if (coalesced.count > 0) touch = coalesced.lastObject;
+    [self.delegate overlayTouchesMoved:[touch locationInView:self]];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self.delegate overlayTouchesEnded:[touches.anyObject locationInView:self]];
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self.delegate overlayTouchesEnded:[touches.anyObject locationInView:self]];
+}
+@end
+
+@interface RootViewController () <UIScrollViewDelegate, PHPickerViewControllerDelegate,
+    UIColorPickerViewControllerDelegate, UIImagePickerControllerDelegate,
+    UINavigationControllerDelegate, TMOverlayDelegate>
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIView *contentView;
+@property (nonatomic, strong) UIImageView *imageView;
+@property (nonatomic, strong) TMOverlayView *overlay;
+@property (nonatomic, strong) UIVisualEffectView *topBar;
+@property (nonatomic, strong) UIVisualEffectView *bottomBar;
+@property (nonatomic, strong) UIView *emptyView;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UISegmentedControl *modeControl;   // 高亮 / 遮盖
+@property (nonatomic, strong) UISegmentedControl *sizeControl;   // blur/spotlight levels
+@property (nonatomic, strong) UISlider *sizeSlider;              // rect/arrow/text scale
+@property (nonatomic, strong) UISlider *alphaSlider;             // highlight opacity
+@property (nonatomic, strong) UIVisualEffectView *closeGlass;
+@property (nonatomic, strong) UIVisualEffectView *shareGlass;
+@property (nonatomic, strong) UIVisualEffectView *statusPill;
+@property (nonatomic, strong) UIVisualEffectView *contextPill;
+@property (nonatomic, strong) UIVisualEffectView *mainGlass;
+@property (nonatomic, strong) UIButton *mainButton;
+@property (nonatomic, strong) UIView *paletteView;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *toolLabels;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *actionButtons;
+@property (nonatomic, strong) NSMutableArray<UILabel *> *actionLabels;
+@property (nonatomic, strong) NSMutableArray<UIImage *> *toolImages;
+@property (nonatomic, assign) BOOL paletteOpen;
+@property (nonatomic, strong) UIButton *colorButton;
+@property (nonatomic, strong) UIView *colorButtonDot;
+@property (nonatomic, strong) UIButton *undoPillButton;
+@property (nonatomic, strong) UIVisualEffectView *colorPopover;
+@property (nonatomic, assign) BOOL colorPopoverOpen;
+@property (nonatomic, strong) UIButton *styleButton;
+@property (nonatomic, strong) UIVisualEffectView *stylePopover;
+@property (nonatomic, assign) BOOL stylePopoverOpen;
+@property (nonatomic, assign) BOOL needsFit;
+@property (nonatomic, assign) CGSize lastLayoutSize;
+@property (nonatomic, strong) UIVisualEffectView *toolBar;
+@property (nonatomic, strong) UIVisualEffectView *optionsPanel;
+@property (nonatomic, strong) UIVisualEffectView *undoGlass;
+@property (nonatomic, assign) BOOL optionsOpen;
+@property (nonatomic, assign) BOOL didStaggerTools; // v5.25 first-load reveal only
+@property (nonatomic, assign) BOOL undoShown;       // v5.25 undo pop state
+@property (nonatomic, strong) UIButton *confirmButton;
+@property (nonatomic, strong) NSDictionary *editingMarkStyle;
+@property (nonatomic, strong) UISegmentedControl *textBGControl;
+@property (nonatomic, assign) NSInteger textBGIndex;
+@property (nonatomic, assign) NSInteger dragMode; // 0 move, 1 arrow-from, 2 arrow-to, 3 resize, 4 text-resize
+@property (nonatomic, assign) CGPoint resizeAnchor;
+@property (nonatomic, assign) CGFloat textResizeStartScale; // v5.26 blue-dot text resize
+@property (nonatomic, assign) CGFloat textResizeStartDist;
+@property (nonatomic, assign) CGPoint textResizeCenter;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *bgColorButtons;
+@property (nonatomic, strong) NSMutableArray<UIView *> *bgDotViews;
+@property (nonatomic, strong) UIButton *bgNoneButton;
+@property (nonatomic, strong) UIButton *bgPaletteButton;
+@property (nonatomic, strong) UIView *bgPaletteDotView;
+@property (nonatomic, strong) NSArray *textBGRGBA; // nil = no background
+@property (nonatomic, assign) BOOL pickingBG;
+@property (nonatomic, assign) BOOL suppressTouchEnd;
+@property (nonatomic, strong) NSDictionary *strokeMarksSnapshot;
+@property (nonatomic, assign) NSInteger strokeStartChar;
+@property (nonatomic, assign) BOOL paragraphMode;
+@property (nonatomic, strong) UIButton *draggedToolButton;
+@property (nonatomic, assign) NSInteger dragStartSlot;
+@property (nonatomic, strong) UILabel *fontColorLabel;
+@property (nonatomic, strong) UILabel *bgColorLabel;
+@property (nonatomic, strong) UIButton *collapseButton;
+@property (nonatomic, strong) UIVisualEffectView *expandPill;
+@property (nonatomic, assign) BOOL barCollapsed;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *toolButtons;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *colorButtons;
+@property (nonatomic, strong) NSMutableArray<UIView *> *colorDotViews;
+@property (nonatomic, strong) UIView *paletteDotView;
+@property (nonatomic, strong) UIView *divider1;
+@property (nonatomic, strong) UIView *divider2;
+@property (nonatomic, strong) CAGradientLayer *bottomHighlight;
+@property (nonatomic, strong) CAGradientLayer *topHighlight;
+@property (nonatomic, strong) UILabel *sizeLabel;
+@property (nonatomic, strong) UILabel *alphaLabel;
+@property (nonatomic, strong) UIButton *paletteButton;
+@property (nonatomic, strong) UILabel *hintLabel;
+
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic, strong) NSArray<NSDictionary *> *chars;   // @{rect, line}
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSDictionary *> *marks;
+@property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *elements;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *undoStack;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIImage *> *blurCache;
+
+@property (nonatomic, assign) TMTool tool;
+@property (nonatomic, assign) NSInteger mode;      // 0 高亮 1 遮盖 (highlight tool)
+@property (nonatomic, strong) UIColor *currentColor;
+@property (nonatomic, assign) NSInteger sizeIndex; // blur/spotlight level
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *toolScales;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *toolColors;
+@property (nonatomic, assign) CGFloat highlightAlpha;
+@property (nonatomic, assign) CGFloat spotlightAlpha;
+@property (nonatomic, assign) NSInteger selectedIndex;
+
+// stroke / drag state
+@property (nonatomic, assign) BOOL strokeChanged;
+@property (nonatomic, assign) CGPoint lastPoint;
+@property (nonatomic, assign) CGPoint dragStart;
+@property (nonatomic, strong) NSMutableDictionary *previewElement;
+@property (nonatomic, assign) NSInteger movingIndex;   // element being moved, -1 none
+@property (nonatomic, assign) CGPoint moveOffset;
+@property (nonatomic, assign) BOOL movedFar;
+@property (nonatomic, assign) CGRect lastDragBounds;
+@property (nonatomic, strong) UIImage *sceneCache;
+@property (nonatomic, assign) NSInteger cacheExcludedIndex;
+@property (nonatomic, assign) BOOL cacheDirty;
+- (CGPoint)clampedNumberCenter:(CGPoint)center scale:(CGFloat)scale;
+@end
+
+@implementation RootViewController
+
+#pragma mark - Setup
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor whiteColor];
+    self.marks = [NSMutableDictionary dictionary];
+    self.elements = [NSMutableArray array];
+    self.undoStack = [NSMutableArray array];
+    self.blurCache = [NSMutableDictionary dictionary];
+    self.chars = @[];
+    self.tool = TMToolHighlight;
+    self.sizeIndex = 1;
+    self.toolScales = [NSMutableDictionary dictionary];
+    self.toolColors = [NSMutableDictionary dictionary];
+    [self loadSpecs];
+    self.highlightAlpha = 0.45;
+    self.spotlightAlpha = 0.55;
+    self.selectedIndex = -1;
+    self.movingIndex = -1;
+    self.cacheExcludedIndex = -2;
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    self.toolButtons = [NSMutableArray array];
+    self.colorButtons = [NSMutableArray array];
+    self.colorDotViews = [NSMutableArray array];
+    self.toolLabels = [NSMutableArray array];
+    self.actionButtons = [NSMutableArray array];
+    self.actionLabels = [NSMutableArray array];
+    self.toolImages = [NSMutableArray array];
+    self.bgColorButtons = [NSMutableArray array];
+    self.bgDotViews = [NSMutableArray array];
+
+    self.scrollView = [[UIScrollView alloc] init];
+    self.scrollView.delegate = self;
+    self.scrollView.backgroundColor = [UIColor whiteColor];
+    self.scrollView.minimumZoomScale = 0.05;
+    self.scrollView.maximumZoomScale = 4.0;
+    self.scrollView.showsHorizontalScrollIndicator = NO;
+    self.scrollView.showsVerticalScrollIndicator = NO;
+    self.scrollView.panGestureRecognizer.minimumNumberOfTouches = 2;
+    self.scrollView.delaysContentTouches = NO;
+    [self.view addSubview:self.scrollView];
+
+    self.contentView = [[UIView alloc] init];
+    [self.scrollView addSubview:self.contentView];
+
+    self.imageView = [[UIImageView alloc] init];
+    self.imageView.contentMode = UIViewContentModeScaleToFill;
+    [self.contentView addSubview:self.imageView];
+
+    self.overlay = [[TMOverlayView alloc] init];
+    self.overlay.backgroundColor = [UIColor clearColor];
+    self.overlay.opaque = NO;
+    self.overlay.delegate = self;
+    __weak typeof(self) weakSelf = self;
+    self.overlay.drawBlock = ^(CGContextRef ctx, CGSize size) {
+        [weakSelf drawOverlayInContext:ctx size:size];
+    };
+    [self.contentView addSubview:self.overlay];
+
+    [self buildTopBar];
+    [self buildBottomBar];
+    [self buildCollapseControls];
+    [self buildFloatingUI];
+    [self buildEmptyView];
+    [self refreshToolUI];
+    [self syncColorDots];
+    [self syncColorButton];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    static BOOL launchedOnce = NO;
+    if (!launchedOnce && !self.image) {
+        launchedOnce = YES;
+        if (!self.extensionMode) [self pickFromLibrary];
+    }
+}
+
+- (UIButton *)makeGlassButton:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    [button setTitleColor:[UIColor colorWithWhite:0.08 alpha:1.0] forState:UIControlStateNormal];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+#pragma mark - Persisted tool specs
+
+- (UIColor *)defaultColorForTool:(TMTool)tool {
+    // highlight yellow; shapes/text red
+    return (tool == TMToolHighlight) ? TMHighlightColors()[3] : TMHighlightColors()[2];
+}
+
+- (void)loadSpecs {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSDictionary *colors = [defaults dictionaryForKey:@"tm_tool_colors"];
+    for (NSString *key in colors) {
+        self.toolColors[@(key.integerValue)] = colors[key];
+    }
+    NSDictionary *scales = [defaults dictionaryForKey:@"tm_tool_scales"];
+    for (NSString *key in scales) {
+        self.toolScales[@(key.integerValue)] = scales[key];
+    }
+    if ([defaults objectForKey:@"tm_highlight_alpha"]) {
+        self.highlightAlpha = [defaults doubleForKey:@"tm_highlight_alpha"];
+    }
+    if ([defaults objectForKey:@"tm_spotlight_alpha"]) {
+        self.spotlightAlpha = [defaults doubleForKey:@"tm_spotlight_alpha"];
+    }
+    self.mode = 0; // highlight only
+    NSArray<NSNumber *> *rgba = self.toolColors[@(TMToolHighlight)];
+    self.currentColor = rgba ? TMColorFromRGBA(rgba)
+                             : [self defaultColorForTool:TMToolHighlight];
+}
+
+- (void)saveSpecs {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *colors = [NSMutableDictionary dictionary];
+    for (NSNumber *key in self.toolColors) colors[key.stringValue] = self.toolColors[key];
+    [defaults setObject:colors forKey:@"tm_tool_colors"];
+    NSMutableDictionary *scales = [NSMutableDictionary dictionary];
+    for (NSNumber *key in self.toolScales) scales[key.stringValue] = self.toolScales[key];
+    [defaults setObject:scales forKey:@"tm_tool_scales"];
+    [defaults setDouble:self.highlightAlpha forKey:@"tm_highlight_alpha"];
+    [defaults setDouble:self.spotlightAlpha forKey:@"tm_spotlight_alpha"];
+    [defaults setInteger:self.mode forKey:@"tm_highlight_mode"];
+}
+
+- (void)syncColorDots {
+    NSArray<NSNumber *> *current = TMColorToRGBA(self.currentColor);
+    BOOL matched = NO;
+    NSArray<UIColor *> *presets = TMHighlightColors();
+    for (NSUInteger i = 0; i < self.colorDotViews.count; i++) {
+        BOOL isMatch = [TMColorToRGBA(presets[i]) isEqual:current];
+        matched = matched || isMatch;
+        self.colorDotViews[i].layer.borderWidth = isMatch ? 2.5 : 1;
+        self.colorDotViews[i].layer.borderColor = isMatch
+            ? [UIColor colorWithWhite:0.1 alpha:1.0].CGColor
+            : [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
+    }
+    self.paletteDotView.layer.borderWidth = matched ? 1 : 2.5;
+    self.paletteDotView.layer.borderColor = matched
+        ? [UIColor colorWithWhite:0.0 alpha:0.18].CGColor
+        : [UIColor colorWithWhite:0.1 alpha:1.0].CGColor;
+}
+
+- (void)buildTopBar {
+    self.topBar = TMMakeGlassView(26);
+    [self.view addSubview:self.topBar];
+    UIView *bar = self.topBar.contentView;
+
+    UIButton *change = [self makeGlassButton:@"换图" action:@selector(pickFromLibrary)];
+    change.tag = 201;
+    [bar addSubview:change];
+
+    self.statusLabel = [[UILabel alloc] init];
+    self.statusLabel.textColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    self.statusLabel.font = [UIFont systemFontOfSize:13];
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.statusLabel.adjustsFontSizeToFitWidth = YES;
+    self.statusLabel.minimumScaleFactor = 0.7;
+    [bar addSubview:self.statusLabel];
+
+    UIButton *fit = [self makeGlassButton:@"全图" action:@selector(fitToScreen)];
+    fit.tag = 206;
+    [bar addSubview:fit];
+    UIButton *save = [self makeGlassButton:@"保存" action:@selector(saveImage)];
+    save.tag = 202;
+    save.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [bar addSubview:save];
+    self.topHighlight = [CAGradientLayer layer];
+    self.topHighlight.colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    [bar.layer addSublayer:self.topHighlight];
+    self.topHighlight.hidden = YES; // v5.27: no fake sheen over native glass
+
+    UIButton *share = [self makeGlassButton:@"分享" action:@selector(shareImage)];
+    share.tag = 203;
+    [bar addSubview:share];
+}
+
+- (void)buildBottomBar {
+    self.bottomBar = TMMakeGlassView(30);
+    [self.view addSubview:self.bottomBar];
+    UIView *bar = self.bottomBar.contentView;
+
+    NSArray<NSString *> *titles = @[@"荧光笔", @"矩形", @"箭头", @"文字", @"模糊", @"聚光灯", @"序号"];
+    NSArray<NSString *> *symbols = @[@"pencil", @"rectangle", @"arrow.up.right",
+                                     @"character.cursor.ibeam", @"aqi.medium", @"rays", @"1.circle"];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = 300 + (NSInteger)i;
+        UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+        UIImageSymbolConfiguration *symbolConfig = [UIImageSymbolConfiguration
+            configurationWithPointSize:19 weight:UIImageSymbolWeightRegular];
+        UIImage *symbol = [UIImage systemImageNamed:symbols[i]
+                                  withConfiguration:symbolConfig];
+        if (!symbol && i == 5) {
+            symbol = [UIImage systemImageNamed:@"sun.max" withConfiguration:symbolConfig];
+        }
+        if (i == 3) {
+            // Plain "T" glyph for the text tool.
+            UIGraphicsBeginImageContextWithOptions(CGSizeMake(24, 24), NO, 0);
+            NSDictionary *attrs = @{
+                NSFontAttributeName: [UIFont systemFontOfSize:21 weight:UIFontWeightRegular],
+                NSForegroundColorAttributeName: [UIColor blackColor],
+            };
+            CGSize textSize = [@"T" sizeWithAttributes:attrs];
+            [@"T" drawAtPoint:CGPointMake((24 - textSize.width) / 2,
+                                           (24 - textSize.height) / 2)
+               withAttributes:attrs];
+            symbol = [UIGraphicsGetImageFromCurrentImageContext()
+                imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            UIGraphicsEndImageContext();
+        }
+        config.image = symbol;
+        if (symbol) [self.toolImages addObject:symbol];
+        config.title = titles[i];
+        config.imagePlacement = NSDirectionalRectEdgeTop;
+        config.imagePadding = 3;
+        config.contentInsets = NSDirectionalEdgeInsetsMake(6, 2, 6, 2);
+        config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
+            NSMutableDictionary *m = [attrs mutableCopy];
+            m[NSFontAttributeName] = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+            return m;
+        };
+        button.configuration = config;
+        button.tintColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+        button.layer.cornerRadius = 20; // concentric with bar (30 - inset)
+        button.layer.cornerCurve = kCACornerCurveContinuous;
+        [button addTarget:self action:@selector(toolTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [button addTarget:self action:@selector(toolPressDown:) forControlEvents:UIControlEventTouchDown];
+        [button addTarget:self action:@selector(toolPressUp:)
+            forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside |
+                             UIControlEventTouchCancel];
+        [bar addSubview:button];
+        [self.toolButtons addObject:button];
+    }
+
+    self.modeControl = [[UISegmentedControl alloc] initWithItems:@[@"高亮", @"遮盖"]];
+    self.modeControl.selectedSegmentIndex = self.mode;
+    [self.modeControl addTarget:self action:@selector(modeChanged) forControlEvents:UIControlEventValueChanged];
+    [bar addSubview:self.modeControl];
+
+    self.sizeControl = [[UISegmentedControl alloc] initWithItems:@[@"细", @"中", @"粗"]];
+    self.sizeControl.selectedSegmentIndex = 1;
+    [self.sizeControl addTarget:self action:@selector(sizeChanged) forControlEvents:UIControlEventValueChanged];
+    [bar addSubview:self.sizeControl];
+
+    self.sizeSlider = [[UISlider alloc] init];
+    self.sizeSlider.minimumValue = 0.35;
+    self.sizeSlider.maximumValue = 2.6;
+    self.sizeSlider.value = 1.0;
+    self.sizeSlider.minimumTrackTintColor = [UIColor colorWithWhite:0.15 alpha:1.0];
+    self.sizeSlider.accessibilityLabel = @"大小";
+    [self.sizeSlider addTarget:self action:@selector(sizeSliderChanged)
+              forControlEvents:UIControlEventValueChanged];
+    [bar addSubview:self.sizeSlider];
+
+    self.alphaSlider = [[UISlider alloc] init];
+    self.alphaSlider.minimumValue = 0.12;
+    self.alphaSlider.maximumValue = 0.9;
+    self.alphaSlider.value = self.highlightAlpha;
+    self.alphaSlider.minimumTrackTintColor = [UIColor colorWithWhite:0.15 alpha:1.0];
+    self.alphaSlider.accessibilityLabel = @"透明度";
+    [self.alphaSlider addTarget:self action:@selector(alphaSliderChanged)
+               forControlEvents:UIControlEventValueChanged];
+    [bar addSubview:self.alphaSlider];
+
+    self.sizeLabel = [[UILabel alloc] init];
+    self.sizeLabel.text = @"大小";
+    self.sizeLabel.font = [UIFont systemFontOfSize:12];
+    self.sizeLabel.textColor = [UIColor colorWithWhite:0.0 alpha:0.6];
+    [bar addSubview:self.sizeLabel];
+
+    self.alphaLabel = [[UILabel alloc] init];
+    self.alphaLabel.text = @"透明";
+    self.alphaLabel.font = [UIFont systemFontOfSize:12];
+    self.alphaLabel.textColor = [UIColor colorWithWhite:0.0 alpha:0.6];
+    [bar addSubview:self.alphaLabel];
+
+    self.hintLabel = [[UILabel alloc] init];
+    self.hintLabel.textColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    self.hintLabel.font = [UIFont systemFontOfSize:13];
+    self.hintLabel.textAlignment = NSTextAlignmentCenter;
+    [bar addSubview:self.hintLabel];
+
+    NSArray<UIColor *> *colors = TMHighlightColors();
+    NSArray<NSString *> *colorNames = @[@"黑色", @"白色", @"红色", @"黄色", @"蓝色"];
+    for (NSUInteger i = 0; i < colors.count; i++) {
+        UIButton *dot = [UIButton buttonWithType:UIButtonTypeCustom];
+        dot.tag = (NSInteger)i;
+        dot.accessibilityLabel = colorNames[i];
+        UIView *dotView = [[UIView alloc] initWithFrame:CGRectMake(6, 6, 28, 28)];
+        dotView.backgroundColor = colors[i];
+        dotView.layer.cornerRadius = 14;
+        dotView.layer.borderWidth = 2.5;
+        dotView.layer.borderColor = [UIColor clearColor].CGColor;
+        dotView.userInteractionEnabled = NO;
+        [dot addSubview:dotView];
+        [dot addTarget:self action:@selector(colorTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [bar addSubview:dot];
+        [self.colorButtons addObject:dot];
+        [self.colorDotViews addObject:dotView];
+    }
+
+    self.paletteButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.paletteButton.accessibilityLabel = @"自定义颜色";
+    self.paletteDotView = [[UIView alloc] initWithFrame:CGRectMake(6, 6, 28, 28)];
+    self.paletteDotView.layer.cornerRadius = 14;
+    self.paletteDotView.layer.borderWidth = 2.5;
+    self.paletteDotView.layer.borderColor = [UIColor clearColor].CGColor;
+    self.paletteDotView.clipsToBounds = YES;
+    self.paletteDotView.userInteractionEnabled = NO;
+    CAGradientLayer *rainbow = [CAGradientLayer layer];
+    rainbow.colors = @[(id)[UIColor redColor].CGColor, (id)[UIColor orangeColor].CGColor,
+                       (id)[UIColor yellowColor].CGColor, (id)[UIColor greenColor].CGColor,
+                       (id)[UIColor blueColor].CGColor, (id)[UIColor purpleColor].CGColor];
+    rainbow.startPoint = CGPointMake(0, 0);
+    rainbow.endPoint = CGPointMake(1, 1);
+    rainbow.frame = CGRectMake(0, 0, 28, 28);
+    [self.paletteDotView.layer addSublayer:rainbow];
+    [self.paletteButton addSubview:self.paletteDotView];
+    [self.paletteButton addTarget:self action:@selector(openPalette) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:self.paletteButton];
+
+    self.divider1 = [[UIView alloc] init];
+    self.divider1.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.09];
+    [bar addSubview:self.divider1];
+    self.divider2 = [[UIView alloc] init];
+    self.divider2.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.09];
+    [bar addSubview:self.divider2];
+
+    // Specular highlight along the top edge of the glass.
+    self.bottomHighlight = [CAGradientLayer layer];
+    self.bottomHighlight.colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor];
+    [bar.layer addSublayer:self.bottomHighlight];
+    self.bottomHighlight.hidden = YES; // v5.27: no fake sheen over native glass
+
+    UIButton *undo = [self makeGlassButton:@"撤销" action:@selector(undo)];
+    undo.tag = 204;
+
+    [bar addSubview:undo];
+    UIButton *clear = [self makeGlassButton:@"清空" action:@selector(clearAll)];
+    clear.tag = 205;
+
+    [bar addSubview:clear];
+}
+
+- (void)buildCollapseControls {
+    self.collapseButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.collapseButton setImage:[UIImage systemImageNamed:@"chevron.down"]
+                         forState:UIControlStateNormal];
+    self.collapseButton.tintColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    self.collapseButton.accessibilityLabel = @"收起工具栏";
+    [self.collapseButton addTarget:self action:@selector(toggleBar)
+                  forControlEvents:UIControlEventTouchUpInside];
+    [self.bottomBar.contentView addSubview:self.collapseButton];
+
+    self.expandPill = TMMakeGlassView(24);
+    self.expandPill.hidden = YES;
+    [self.view addSubview:self.expandPill];
+    UIButton *expand = [UIButton buttonWithType:UIButtonTypeSystem];
+    [expand setImage:[UIImage systemImageNamed:@"slider.horizontal.3"]
+            forState:UIControlStateNormal];
+    expand.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    expand.accessibilityLabel = @"展开工具栏";
+    expand.tag = 501;
+    [expand addTarget:self action:@selector(toggleBar) forControlEvents:UIControlEventTouchUpInside];
+    [self.expandPill.contentView addSubview:expand];
+}
+
+- (void)toggleBar {
+    self.barCollapsed = !self.barCollapsed;
+    self.bottomBar.hidden = self.barCollapsed;
+    self.expandPill.hidden = !self.barCollapsed;
+    [self.view setNeedsLayout];
+    [UIView animateWithDuration:0.25 animations:^{ [self.view layoutIfNeeded]; }];
+}
+
+#pragma mark - Floating UI (Annotable-style trial)
+
+- (UIButton *)makeCircleButton:(NSString *)symbol action:(SEL)action label:(NSString *)label {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration
+        configurationWithPointSize:20 weight:UIImageSymbolWeightRegular];
+    [button setImage:[UIImage systemImageNamed:symbol withConfiguration:config]
+            forState:UIControlStateNormal];
+    button.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    button.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+    button.layer.cornerRadius = 27;
+    button.layer.shadowColor = [UIColor blackColor].CGColor;
+    button.layer.shadowOpacity = 0.14;
+    button.layer.shadowRadius = 8;
+    button.layer.shadowOffset = CGSizeMake(0, 3);
+    button.accessibilityLabel = label;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (UILabel *)makePaletteLabel:(NSString *)text {
+    UILabel *label = [[UILabel alloc] init];
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:11];
+    label.textColor = [UIColor colorWithWhite:0.15 alpha:1.0];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.layer.shadowColor = [UIColor whiteColor].CGColor;
+    label.layer.shadowOpacity = 0.9;
+    label.layer.shadowRadius = 3;
+    label.layer.shadowOffset = CGSizeZero;
+    return label;
+}
+
+- (void)buildFloatingUI {
+    self.topBar.hidden = YES;
+    self.bottomBar.hidden = YES;
+    self.expandPill.hidden = YES;
+
+    // Top corner circles: close (change image) / share
+    self.closeGlass = TMMakeGlassView(24);
+    [self.view addSubview:self.closeGlass];
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+        configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+    [close setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:cfg]
+           forState:UIControlStateNormal];
+    close.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    close.accessibilityLabel = @"换图";
+    close.tag = 601;
+    [close addTarget:self action:@selector(pickFromLibrary) forControlEvents:UIControlEventTouchUpInside];
+    [self.closeGlass.contentView addSubview:close];
+
+    self.shareGlass = TMMakeGlassView(24);
+    [self.view addSubview:self.shareGlass];
+    UIButton *share = [UIButton buttonWithType:UIButtonTypeSystem];
+    [share setImage:[UIImage systemImageNamed:@"square.and.arrow.down" withConfiguration:cfg]
+           forState:UIControlStateNormal];
+    share.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    share.accessibilityLabel = @"保存";
+    share.tag = 602;
+    [share addTarget:self action:@selector(saveImage) forControlEvents:UIControlEventTouchUpInside];
+    [self.shareGlass.contentView addSubview:share];
+
+    // Status pill top-center
+    self.statusPill = TMMakeGlassView(16);
+    self.statusPill.hidden = YES;
+    [self.view addSubview:self.statusPill];
+    [self.statusLabel removeFromSuperview];
+    [self.statusPill.contentView addSubview:self.statusLabel];
+
+    // Context pill: current tool's controls
+    self.contextPill = TMMakeGlassView(28);
+    [self.view addSubview:self.contextPill];
+    UIView *pill = self.contextPill.contentView;
+    self.styleButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *styleCfg = [UIImageSymbolConfiguration
+        configurationWithPointSize:20 weight:UIImageSymbolWeightRegular];
+    [self.styleButton setImage:[UIImage systemImageNamed:@"slider.horizontal.3"
+                                       withConfiguration:styleCfg]
+                      forState:UIControlStateNormal];
+    self.styleButton.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    self.styleButton.accessibilityLabel = @"样式";
+    [self.styleButton addTarget:self action:@selector(toggleStylePopover)
+               forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:self.styleButton];
+
+    self.stylePopover = TMMakeGlassView(28);
+    self.stylePopover.alpha = 0;
+    self.stylePopover.hidden = YES;
+    [self.view addSubview:self.stylePopover];
+    for (UIView *control in @[self.modeControl, self.sizeControl, self.sizeSlider,
+                              self.alphaSlider, self.sizeLabel, self.alphaLabel,
+                              self.hintLabel]) {
+        [control removeFromSuperview];
+        [self.stylePopover.contentView addSubview:control];
+    }
+    // Single color button in the pill; choices live in a popover.
+    self.colorButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.colorButton.accessibilityLabel = @"颜色";
+    self.colorButtonDot = [[UIView alloc] initWithFrame:CGRectMake(5, 7, 30, 30)];
+    self.colorButtonDot.layer.cornerRadius = 15;
+    self.colorButtonDot.layer.borderWidth = 1;
+    self.colorButtonDot.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.15].CGColor;
+    self.colorButtonDot.userInteractionEnabled = NO;
+    [self.colorButton addSubview:self.colorButtonDot];
+    [self.colorButton addTarget:self action:@selector(toggleColorPopover)
+               forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:self.colorButton];
+
+    self.undoPillButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImageSymbolConfiguration *undoCfg = [UIImageSymbolConfiguration
+        configurationWithPointSize:19 weight:UIImageSymbolWeightRegular];
+    [self.undoPillButton setImage:[UIImage systemImageNamed:@"arrow.uturn.backward"
+                                           withConfiguration:undoCfg]
+                         forState:UIControlStateNormal];
+    self.undoPillButton.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    self.undoPillButton.accessibilityLabel = @"撤销";
+    [self.undoPillButton addTarget:self action:@selector(undo)
+                  forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:self.undoPillButton];
+
+    self.colorPopover = TMMakeGlassView(26);
+    self.colorPopover.alpha = 0;
+    self.colorPopover.hidden = YES;
+    [self.view addSubview:self.colorPopover];
+    for (UIButton *dot in self.colorButtons) {
+        [dot removeFromSuperview];
+        [self.colorPopover.contentView addSubview:dot];
+    }
+    [self.paletteButton removeFromSuperview];
+    [self.colorPopover.contentView addSubview:self.paletteButton];
+
+    // Palette: circular tool grid, hidden until main button tapped
+    self.paletteView = [[UIView alloc] init];
+    self.paletteView.alpha = 0;
+    self.paletteView.hidden = YES;
+    [self.view addSubview:self.paletteView];
+    NSArray<NSString *> *toolNames = @[@"荧光笔", @"矩形", @"箭头", @"文字", @"模糊", @"聚光灯", @"序号"];
+    for (NSUInteger i = 0; i < self.toolButtons.count; i++) {
+        UIButton *button = self.toolButtons[i];
+        [button removeFromSuperview];
+        // icon-only circle; label sits beneath
+        UIButtonConfiguration *config = button.configuration;
+        config.title = nil;
+        config.contentInsets = NSDirectionalEdgeInsetsZero;
+        button.configuration = config;
+        button.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.88];
+        button.layer.cornerRadius = 27;
+        button.layer.shadowColor = [UIColor blackColor].CGColor;
+        button.layer.shadowOpacity = 0.14;
+        button.layer.shadowRadius = 8;
+        button.layer.shadowOffset = CGSizeMake(0, 3);
+        [self.paletteView addSubview:button];
+        UILabel *label = [self makePaletteLabel:toolNames[i]];
+        [self.paletteView addSubview:label];
+        [self.toolLabels addObject:label];
+    }
+    NSArray<NSString *> *actionSymbols = @[@"trash"];
+    NSArray<NSString *> *actionNames = @[@"清空"];
+    NSArray<NSString *> *actionSelectors = @[@"clearAll"];
+    for (NSUInteger i = 0; i < actionSymbols.count; i++) {
+        UIButton *button = [self makeCircleButton:actionSymbols[i]
+                                           action:NSSelectorFromString(actionSelectors[i])
+                                            label:actionNames[i]];
+        [self.paletteView addSubview:button];
+        [self.actionButtons addObject:button];
+        UILabel *label = [self makePaletteLabel:actionNames[i]];
+        [self.paletteView addSubview:label];
+        [self.actionLabels addObject:label];
+    }
+
+    // Six circular tools at the very bottom, label under each; no clear button.
+    NSArray<NSNumber *> *savedOrder = [[NSUserDefaults standardUserDefaults]
+        arrayForKey:@"tm_tool_order"];
+    if (savedOrder.count == self.toolButtons.count) {
+        NSMutableArray *orderedButtons = [NSMutableArray array];
+        NSMutableArray *orderedLabels = [NSMutableArray array];
+        for (NSNumber *toolID in savedOrder) {
+            [orderedButtons addObject:self.toolButtons[toolID.unsignedIntegerValue]];
+            [orderedLabels addObject:self.toolLabels[toolID.unsignedIntegerValue]];
+        }
+        self.toolButtons = orderedButtons;
+        self.toolLabels = orderedLabels;
+    }
+    self.contextPill.hidden = YES;
+    self.toolBar = TMMakeGlassView(28);
+    self.toolBar.hidden = YES;
+    [self.view addSubview:self.toolBar];
+    for (UIButton *button in self.toolButtons) {
+        [button removeFromSuperview];
+        // v5.27: true glass circle behind the icon; button stays clear
+        // so the image refracts through when it slides underneath.
+        button.backgroundColor = [UIColor clearColor];
+        button.layer.cornerRadius = 24;
+        button.layer.borderWidth = 0.5;
+        button.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.06].CGColor;
+        button.layer.shadowOpacity = 0;
+        UIVisualEffectView *toolGlass = TMMakeGlassView(24);
+        toolGlass.tag = 777;
+        toolGlass.userInteractionEnabled = NO;
+        toolGlass.frame = button.bounds;
+        toolGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                     UIViewAutoresizingFlexibleHeight;
+        [button insertSubview:toolGlass atIndex:0];
+        UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(toolLongPressed:)];
+        longPress.minimumPressDuration = 0.35;
+        [button addGestureRecognizer:longPress];
+        [self.view addSubview:button];
+    }
+    for (UILabel *label in self.toolLabels) {
+        [label removeFromSuperview];
+        label.hidden = NO;
+        [self.view addSubview:label];
+    }
+    for (UIButton *button in self.actionButtons) button.hidden = YES;
+    for (UILabel *label in self.actionLabels) label.hidden = YES;
+    self.paletteView.hidden = YES;
+
+    // Undo circle above the rightmost tool
+    self.undoGlass = TMMakeGlassView(24);
+    self.undoGlass.hidden = YES; // v5.25: pops in when undo becomes available
+    self.undoGlass.alpha = 0;
+    [self.view addSubview:self.undoGlass];
+    [self.undoPillButton removeFromSuperview];
+    [self.undoGlass.contentView addSubview:self.undoPillButton];
+
+    // Options panel: color + style, only on long-press of a tool
+    self.optionsPanel = TMMakeGlassView(24);
+    self.optionsPanel.alpha = 0;
+    self.optionsPanel.hidden = YES;
+    [self.view addSubview:self.optionsPanel];
+    for (UIView *control in @[self.sizeControl, self.sizeSlider, self.alphaSlider,
+                              self.sizeLabel]) {
+        [control removeFromSuperview];
+        [self.optionsPanel.contentView addSubview:control];
+    }
+    for (UIButton *dot in self.colorButtons) {
+        [dot removeFromSuperview];
+        [self.optionsPanel.contentView addSubview:dot];
+    }
+    [self.paletteButton removeFromSuperview];
+    [self.optionsPanel.contentView addSubview:self.paletteButton];
+    self.stylePopover.hidden = YES;
+    self.colorPopover.hidden = YES;
+    self.confirmButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.confirmButton setTitle:@"确定" forState:UIControlStateNormal];
+    self.confirmButton.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [self.confirmButton addTarget:self action:@selector(confirmOptions)
+                 forControlEvents:UIControlEventTouchUpInside];
+    [self.optionsPanel.contentView addSubview:self.confirmButton];
+    self.textBGRGBA = [[NSUserDefaults standardUserDefaults] arrayForKey:@"tm_text_bg_rgba"];
+    self.fontColorLabel = [[UILabel alloc] init];
+    self.fontColorLabel.text = @"字色";
+    self.fontColorLabel.font = [UIFont systemFontOfSize:13];
+    self.fontColorLabel.textColor = [UIColor colorWithWhite:0.35 alpha:1.0];
+    [self.optionsPanel.contentView addSubview:self.fontColorLabel];
+    self.bgColorLabel = [[UILabel alloc] init];
+    self.bgColorLabel.text = @"底色";
+    self.bgColorLabel.font = [UIFont systemFontOfSize:13];
+    self.bgColorLabel.textColor = [UIColor colorWithWhite:0.35 alpha:1.0];
+    [self.optionsPanel.contentView addSubview:self.bgColorLabel];
+
+    // Background: none / white / black / yellow / color library
+    self.bgNoneButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.bgNoneButton.accessibilityLabel = @"无底";
+    UIImageSymbolConfiguration *slashCfg = [UIImageSymbolConfiguration
+        configurationWithPointSize:24 weight:UIImageSymbolWeightRegular];
+    [self.bgNoneButton setImage:[UIImage systemImageNamed:@"circle.slash"
+                                         withConfiguration:slashCfg]
+                       forState:UIControlStateNormal];
+    self.bgNoneButton.tintColor = [UIColor colorWithWhite:0.45 alpha:1.0];
+    [self.bgNoneButton addTarget:self action:@selector(bgNoneTapped)
+                forControlEvents:UIControlEventTouchUpInside];
+    [self.optionsPanel.contentView addSubview:self.bgNoneButton];
+    NSArray<UIColor *> *bgPresets = TMHighlightColors();
+    for (NSUInteger i = 0; i < bgPresets.count; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+        button.tag = (NSInteger)i;
+        UIView *dotView = [[UIView alloc] initWithFrame:CGRectMake(6, 6, 28, 28)];
+        dotView.backgroundColor = bgPresets[i];
+        dotView.layer.cornerRadius = 14;
+        dotView.layer.borderWidth = 1;
+        dotView.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
+        dotView.userInteractionEnabled = NO;
+        [button addSubview:dotView];
+        [button addTarget:self action:@selector(bgColorTapped:)
+         forControlEvents:UIControlEventTouchUpInside];
+        [self.optionsPanel.contentView addSubview:button];
+        [self.bgColorButtons addObject:button];
+        [self.bgDotViews addObject:dotView];
+    }
+    self.bgPaletteButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.bgPaletteButton.accessibilityLabel = @"底色色库";
+    self.bgPaletteDotView = [[UIView alloc] initWithFrame:CGRectMake(6, 6, 28, 28)];
+    self.bgPaletteDotView.layer.cornerRadius = 14;
+    self.bgPaletteDotView.layer.borderWidth = 1;
+    self.bgPaletteDotView.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
+    self.bgPaletteDotView.userInteractionEnabled = NO;
+    CAGradientLayer *bgGradient = [CAGradientLayer layer];
+    bgGradient.frame = self.bgPaletteDotView.bounds;
+    bgGradient.cornerRadius = 14;
+    bgGradient.colors = @[(id)[UIColor redColor].CGColor, (id)[UIColor yellowColor].CGColor,
+                          (id)[UIColor greenColor].CGColor, (id)[UIColor blueColor].CGColor];
+    bgGradient.startPoint = CGPointMake(0, 0);
+    bgGradient.endPoint = CGPointMake(1, 1);
+    [self.bgPaletteDotView.layer addSublayer:bgGradient];
+    [self.bgPaletteButton addSubview:self.bgPaletteDotView];
+    [self.bgPaletteButton addTarget:self action:@selector(openBGPalette)
+                   forControlEvents:UIControlEventTouchUpInside];
+    [self.optionsPanel.contentView addSubview:self.bgPaletteButton];
+
+    UILongPressGestureRecognizer *canvasLongPress = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(canvasLongPressed:)];
+    canvasLongPress.minimumPressDuration = 0.4;
+    canvasLongPress.delaysTouchesBegan = NO;
+    canvasLongPress.cancelsTouchesInView = NO;
+    [self.overlay addGestureRecognizer:canvasLongPress];
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc]
+        initWithTarget:self action:@selector(canvasDoubleTapped:)];
+    doubleTap.numberOfTapsRequired = 2;
+    doubleTap.delaysTouchesBegan = NO;
+    doubleTap.cancelsTouchesInView = NO;
+    [self.overlay addGestureRecognizer:doubleTap];
+
+    // Main floating button (retired, kept hidden)
+    self.mainGlass = TMMakeGlassView(28);
+    self.mainGlass.hidden = YES;
+    [self.view addSubview:self.mainGlass];
+    self.mainButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.mainButton.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    self.mainButton.accessibilityLabel = @"工具";
+    [self.mainButton addTarget:self action:@selector(togglePalette)
+              forControlEvents:UIControlEventTouchUpInside];
+    [self.mainGlass.contentView addSubview:self.mainButton];
+
+}
+
+#pragma mark - Easeout motion (v5.25)
+
+- (BOOL)tmReduceMotion {
+    return UIAccessibilityIsReduceMotionEnabled();
+}
+
+// Smooth curve (0.2, 0.9, 0.2, 1) via property animator.
+- (void)tmSmoothAnimate:(NSTimeInterval)duration
+                  delay:(NSTimeInterval)delay
+             animations:(void (^)(void))animations
+             completion:(void (^)(void))completion {
+    UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc]
+        initWithDuration:duration
+          timingParameters:[[UICubicTimingParameters alloc]
+              initWithControlPoint1:CGPointMake(0.2, 0.9)
+                      controlPoint2:CGPointMake(0.2, 1.0)]];
+    [animator addAnimations:animations];
+    if (completion) {
+        [animator addCompletion:^(UIViewAnimatingPosition pos) { completion(); }];
+    }
+    [animator startAnimationAfterDelay:delay];
+}
+
+- (void)toolPressDown:(UIButton *)button {
+    if ([self tmReduceMotion] || button == self.draggedToolButton) return;
+    [UIView animateWithDuration:0.2 delay:0
+         usingSpringWithDamping:1.0 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction |
+                                UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        button.transform = CGAffineTransformMakeScale(0.965, 0.965);
+    } completion:nil];
+}
+
+- (void)toolPressUp:(UIButton *)button {
+    // Long-press drag owns the transform (scale 1.15) while it runs.
+    if (button == self.draggedToolButton) return;
+    if ([self tmReduceMotion]) { button.transform = CGAffineTransformIdentity; return; }
+    [UIView animateWithDuration:0.35 delay:0
+         usingSpringWithDamping:0.8 initialSpringVelocity:0
+                        options:UIViewAnimationOptionAllowUserInteraction |
+                                UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        button.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+// Undo circle: pop in when the stack gains its first entry, fade out when empty.
+- (void)syncUndoVisibility {
+    BOOL shouldShow = self.undoStack.count > 0;
+    if (shouldShow == self.undoShown) return;
+    self.undoShown = shouldShow;
+    [self.undoGlass.layer removeAllAnimations];
+    if (shouldShow) {
+        self.undoGlass.hidden = NO;
+        if ([self tmReduceMotion]) {
+            self.undoGlass.transform = CGAffineTransformIdentity;
+            [UIView animateWithDuration:0.25 animations:^{ self.undoGlass.alpha = 1; }];
+        } else {
+            self.undoGlass.alpha = 0;
+            self.undoGlass.transform = CGAffineTransformMakeScale(0.6, 0.6);
+            [UIView animateWithDuration:0.45 delay:0
+                 usingSpringWithDamping:0.65 initialSpringVelocity:0
+                                options:UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                self.undoGlass.alpha = 1;
+                self.undoGlass.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }
+    } else {
+        [UIView animateWithDuration:0.25 animations:^{
+            self.undoGlass.alpha = 0;
+            if (![self tmReduceMotion]) {
+                self.undoGlass.transform = CGAffineTransformMakeScale(0.8, 0.8);
+            }
+        } completion:^(BOOL finished) {
+            if (!self.undoShown) {
+                self.undoGlass.hidden = YES;
+                self.undoGlass.transform = CGAffineTransformIdentity;
+            }
+        }];
+    }
+}
+
+- (void)toolLongPressed:(UILongPressGestureRecognizer *)recognizer {
+    UIButton *button = (UIButton *)recognizer.view;
+    CGPoint point = [recognizer locationInView:self.view];
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        self.draggedToolButton = button;
+        self.dragStartSlot = [self.toolButtons indexOfObject:button];
+        CGFloat itemW = self.view.bounds.size.width
+            / MAX(1, (NSInteger)self.toolButtons.count);
+        CGFloat rowCenterY = self.view.bounds.size.height
+            - self.view.safeAreaInsets.bottom - 88 + 27;
+        // v5.30: correct to the slot center first, so a stale frame can
+        // never leave the button parked away from the tool row.
+        button.center = CGPointMake(self.dragStartSlot * itemW + itemW / 2,
+                                    rowCenterY);
+        [self.view bringSubviewToFront:button];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]
+            impactOccurred];
+        [UIView animateWithDuration:0.18 animations:^{
+            button.transform = CGAffineTransformMakeScale(1.15, 1.15);
+        }];
+    } else if (recognizer.state == UIGestureRecognizerStateChanged) {
+        CGFloat itemW = self.view.bounds.size.width / MAX(1, (NSInteger)self.toolButtons.count);
+        CGFloat rowCenterY = self.view.bounds.size.height
+            - self.view.safeAreaInsets.bottom - 88 + 27;
+        button.center = CGPointMake(point.x, rowCenterY);
+        NSInteger slot = (NSInteger)floor(point.x / itemW);
+        slot = MAX(0, MIN((NSInteger)self.toolButtons.count - 1, slot));
+        NSUInteger current = [self.toolButtons indexOfObject:button];
+        if (slot != (NSInteger)current) {
+            UILabel *label = self.toolLabels[current];
+            [self.toolButtons removeObjectAtIndex:current];
+            [self.toolLabels removeObjectAtIndex:current];
+            [self.toolButtons insertObject:button atIndex:slot];
+            [self.toolLabels insertObject:label atIndex:slot];
+            [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+            [UIView animateWithDuration:0.22 animations:^{
+                [self.view layoutIfNeeded];
+            }];
+        }
+    } else if (recognizer.state == UIGestureRecognizerStateEnded ||
+               recognizer.state == UIGestureRecognizerStateCancelled) {
+        NSInteger slot = [self.toolButtons indexOfObject:button];
+        self.draggedToolButton = nil;
+        CGFloat itemW = self.view.bounds.size.width
+            / MAX(1, (NSInteger)self.toolButtons.count);
+        CGFloat rowCenterY = self.view.bounds.size.height
+            - self.view.safeAreaInsets.bottom - 88 + 27;
+        CGPoint slotCenter = CGPointMake(slot * itemW + itemW / 2, rowCenterY);
+        if (slot == self.dragStartSlot) {
+            // No reorder: settle in place, no travel animation.
+            button.center = slotCenter;
+            [UIView animateWithDuration:0.22 animations:^{
+                button.transform = CGAffineTransformIdentity;
+            }];
+        } else {
+            [UIView animateWithDuration:0.22 animations:^{
+                button.transform = CGAffineTransformIdentity;
+                button.center = slotCenter;
+            }];
+        }
+        if (slot != self.dragStartSlot) {
+            NSMutableArray<NSNumber *> *order = [NSMutableArray array];
+            for (UIButton *b in self.toolButtons) [order addObject:@(b.tag - 300)];
+            [[NSUserDefaults standardUserDefaults] setObject:order forKey:@"tm_tool_order"];
+            return;
+        }
+        if (recognizer.state == UIGestureRecognizerStateCancelled) return;
+        // Released without moving: toggle this tool's options.
+        if (self.optionsOpen && self.tool == button.tag - 300) {
+            [self hideOptionsPanel];
+            return;
+        }
+        [self toolTapped:button];
+        [self showOptionsPanel];
+    }
+}
+
+- (void)showOptionsPanel {
+    BOOL wasHidden = self.optionsPanel.hidden;
+    self.optionsOpen = YES;
+    // v5.26: pure alpha fade, transform identity at all times, no row
+    // stagger. Any Y translation reads as the panel "falling from above"
+    // to the user, and setting frame in viewDidLayoutSubviews while a
+    // transform is applied can jump. Position is final before unhiding.
+    [self.optionsPanel.layer removeAllAnimations];
+    self.optionsPanel.transform = CGAffineTransformIdentity;
+    for (UIView *sub in self.optionsPanel.contentView.subviews) {
+        [sub.layer removeAllAnimations];
+        sub.alpha = 1;
+        sub.transform = CGAffineTransformIdentity;
+    }
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    self.optionsPanel.hidden = NO;
+    [self.overlay setNeedsDisplay];
+    if (!wasHidden) { // already open (tool switch): stay put, no animation
+        self.optionsPanel.alpha = 1;
+        return;
+    }
+    self.optionsPanel.alpha = 0;
+    [self tmSmoothAnimate:0.25 delay:0 animations:^{
+        self.optionsPanel.alpha = 1;
+    } completion:nil];
+}
+
+- (void)hideOptionsPanel {
+    if (!self.optionsOpen) return;
+    self.optionsOpen = NO;
+    [self.optionsPanel.layer removeAllAnimations];
+    self.optionsPanel.transform = CGAffineTransformIdentity;
+    for (UIView *sub in self.optionsPanel.contentView.subviews) {
+        [sub.layer removeAllAnimations];
+        sub.alpha = 1;
+        sub.transform = CGAffineTransformIdentity;
+    }
+    [self tmSmoothAnimate:0.2 delay:0 animations:^{
+        self.optionsPanel.alpha = 0;
+    } completion:^{
+        if (!self.optionsOpen) { // guard: a reopen wins over this hide
+            self.optionsPanel.hidden = YES;
+            self.optionsPanel.alpha = 0;
+        }
+    }];
+}
+
+- (void)applyTextBG {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (self.textBGRGBA) [defaults setObject:self.textBGRGBA forKey:@"tm_text_bg_rgba"];
+    else [defaults removeObjectForKey:@"tm_text_bg_rgba"];
+    if (self.selectedIndex >= 0 && self.selectedIndex < (NSInteger)self.elements.count) {
+        NSMutableDictionary *el = self.elements[self.selectedIndex];
+        if ([el[@"type"] integerValue] == TMToolText) {
+            if (self.textBGRGBA) el[@"bgRGBA"] = self.textBGRGBA;
+            else [el removeObjectForKey:@"bgRGBA"];
+            [el removeObjectForKey:@"bg"];
+            self.cacheDirty = YES;
+            self.lastDragBounds = CGRectNull;
+            [self.overlay setNeedsDisplay];
+        }
+    }
+    [self syncBGDots];
+}
+
+- (void)syncBGDots {
+    NSArray<UIColor *> *bgPresets = TMHighlightColors();
+    BOOL matched = NO;
+    for (NSUInteger i = 0; i < self.bgDotViews.count; i++) {
+        BOOL selected = self.textBGRGBA &&
+            [TMColorToRGBA(bgPresets[i]) isEqual:self.textBGRGBA];
+        if (selected) matched = YES;
+        self.bgDotViews[i].layer.borderWidth = selected ? 2.5 : 1;
+        self.bgDotViews[i].layer.borderColor = selected
+            ? [UIColor blackColor].CGColor
+            : [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
+    }
+    self.bgPaletteDotView.layer.borderWidth =
+        (self.textBGRGBA && !matched) ? 2.5 : 1;
+    self.bgPaletteDotView.layer.borderColor = (self.textBGRGBA && !matched)
+        ? [UIColor blackColor].CGColor
+        : [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
+    self.bgNoneButton.tintColor = self.textBGRGBA
+        ? [UIColor colorWithWhite:0.45 alpha:1.0] : [UIColor blackColor];
+}
+
+- (void)bgNoneTapped {
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    self.textBGRGBA = nil;
+    [self applyTextBG];
+}
+
+- (void)bgColorTapped:(UIButton *)sender {
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    NSArray<UIColor *> *bgPresets = TMHighlightColors();
+    self.textBGRGBA = TMColorToRGBA(bgPresets[sender.tag]);
+    [self applyTextBG];
+}
+
+- (void)openBGPalette {
+    self.pickingBG = YES;
+    UIColorPickerViewController *picker = [[UIColorPickerViewController alloc] init];
+    picker.selectedColor = self.textBGRGBA ? TMColorFromRGBA(self.textBGRGBA)
+                                           : [UIColor whiteColor];
+    picker.supportsAlpha = NO;
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)confirmOptions {
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
+    [self hideOptionsPanel];
+    [self.overlay setNeedsDisplay];
+}
+
+- (void)canvasLongPressed:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateBegan || !self.image) return;
+    if (self.dragMode == 4) return; // v5.26: dragging a text blue dot
+    if (self.movedFar) return; // v5.31: already dragging; don't pop panel mid-drag
+    CGPoint point = [recognizer locationInView:self.overlay];
+    self.movingIndex = -1;
+    self.previewElement = nil;
+    self.dragMode = 0;
+    self.suppressTouchEnd = YES; // finger lift must not add text / finalize a drag
+    NSInteger idx = [self elementIndexAtPoint:point ofTypes:nil];
+    if (idx >= 0) {
+        [self pushUndo];
+        self.selectedIndex = idx;
+        self.editingMarkStyle = nil;
+        NSDictionary *el = self.elements[idx];
+        self.tool = (TMTool)[el[@"type"] integerValue];
+        if (el[@"rgba"]) self.currentColor = TMColorFromRGBA(el[@"rgba"]);
+        if ([el[@"type"] integerValue] == TMToolText) {
+            if ([el[@"bgRGBA"] isKindOfClass:[NSArray class]]) {
+                self.textBGRGBA = el[@"bgRGBA"];
+            } else if (el[@"bg"] && [el[@"bg"] integerValue] != 0) {
+                self.textBGRGBA = TMColorToRGBA([el[@"bg"] integerValue] == 1
+                    ? [UIColor whiteColor] : [UIColor blackColor]);
+            } else {
+                self.textBGRGBA = nil;
+            }
+            [self syncBGDots];
+        }
+        if (el[@"level"]) {
+            self.sizeIndex = [el[@"level"] integerValue];
+            self.sizeControl.selectedSegmentIndex = self.sizeIndex;
+        }
+        if ([el[@"type"] integerValue] == TMToolSpotlight) {
+            if (el[@"dimAlpha"]) {
+                self.spotlightAlpha = [el[@"dimAlpha"] doubleValue];
+            } else {
+                CGFloat alphas[] = {0.38, 0.55, 0.72};
+                self.spotlightAlpha = alphas[MAX(0, MIN(2, [el[@"level"] integerValue]))];
+            }
+            self.alphaSlider.value = self.spotlightAlpha;
+        }
+        [self syncSliderToSelected];
+        [self syncColorDots];
+        [self refreshToolUI];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]
+            impactOccurred];
+        [self showOptionsPanel];
+        return;
+    }
+    // Highlight mark under finger?
+    for (NSUInteger i = 0; i < self.chars.count; i++) {
+        NSDictionary *mark = self.marks[@(i)];
+        if (!mark) continue;
+        CGRect r = [self.chars[i][@"rect"] CGRectValue];
+        if (!CGRectContainsPoint(CGRectInset(r, -r.size.height * 0.2, -r.size.height * 0.2), point)) continue;
+        [self pushUndo];
+        self.selectedIndex = -1;
+        self.editingMarkStyle = mark;
+        self.tool = TMToolHighlight;
+        self.currentColor = TMColorFromRGBA(mark[@"rgba"]);
+        self.highlightAlpha = [mark[@"alpha"] doubleValue];
+        self.alphaSlider.value = self.highlightAlpha;
+        [self syncColorDots];
+        [self refreshToolUI];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]
+            impactOccurred];
+        [self showOptionsPanel];
+        return;
+    }
+}
+
+- (void)applyToEditingMarks:(NSDictionary *)newStyle {
+    if (!self.editingMarkStyle) return;
+    for (NSNumber *key in [self.marks allKeys]) {
+        if ([self.marks[key] isEqual:self.editingMarkStyle]) self.marks[key] = newStyle;
+    }
+    self.editingMarkStyle = newStyle;
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    [self.overlay setNeedsDisplay];
+}
+
+- (void)canvasDoubleTapped:(UITapGestureRecognizer *)recognizer {
+    if (!self.image) return;
+    CGPoint point = [recognizer locationInView:self.overlay];
+    NSInteger idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolText)]];
+    if (idx >= 0) {
+        self.selectedIndex = idx;
+        [self editTextElementAtIndex:idx];
+        return;
+    }
+    idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolNumber)]];
+    if (idx >= 0) {
+        [self pushUndo];
+        [self.elements removeObjectAtIndex:idx];
+        NSInteger next = 1;
+        for (NSMutableDictionary *el in self.elements) {
+            if ([el[@"type"] integerValue] == TMToolNumber) el[@"number"] = @(next++);
+        }
+        self.selectedIndex = -1;
+        self.cacheDirty = YES;
+        [self.overlay setNeedsDisplay];
+    }
+}
+
+- (void)toggleStylePopover {
+    if (!self.stylePopoverOpen) [self closeColorPopoverIfOpen];
+    self.stylePopoverOpen = !self.stylePopoverOpen;
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    if (self.stylePopoverOpen) {
+        self.stylePopover.hidden = NO;
+        self.stylePopover.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        [UIView animateWithDuration:0.3 delay:0
+             usingSpringWithDamping:0.75 initialSpringVelocity:0.5
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            self.stylePopover.alpha = 1;
+            self.stylePopover.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.18 animations:^{
+            self.stylePopover.alpha = 0;
+            self.stylePopover.transform = CGAffineTransformMakeScale(0.9, 0.9);
+        } completion:^(BOOL finished) {
+            self.stylePopover.hidden = YES;
+            self.stylePopover.transform = CGAffineTransformIdentity;
+        }];
+    }
+}
+
+- (void)closeStylePopoverIfOpen {
+    if (self.stylePopoverOpen) [self toggleStylePopover];
+}
+
+- (void)toggleColorPopover {
+    if (!self.colorPopoverOpen) [self closeStylePopoverIfOpen];
+    self.colorPopoverOpen = !self.colorPopoverOpen;
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    if (self.colorPopoverOpen) {
+        self.colorPopover.hidden = NO;
+        self.colorPopover.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        [UIView animateWithDuration:0.3 delay:0
+             usingSpringWithDamping:0.75 initialSpringVelocity:0.5
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            self.colorPopover.alpha = 1;
+            self.colorPopover.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.18 animations:^{
+            self.colorPopover.alpha = 0;
+            self.colorPopover.transform = CGAffineTransformMakeScale(0.9, 0.9);
+        } completion:^(BOOL finished) {
+            self.colorPopover.hidden = YES;
+            self.colorPopover.transform = CGAffineTransformIdentity;
+        }];
+    }
+}
+
+- (void)syncColorButton {
+    self.colorButtonDot.backgroundColor = self.currentColor;
+}
+
+- (void)closeColorPopoverIfOpen {
+    if (self.colorPopoverOpen) [self toggleColorPopover];
+}
+
+- (void)togglePalette {
+    self.paletteOpen = !self.paletteOpen;
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    if (self.paletteOpen) {
+        self.paletteView.hidden = NO;
+        self.paletteView.transform = CGAffineTransformMakeScale(0.8, 0.8);
+        [UIView animateWithDuration:0.38 delay:0
+             usingSpringWithDamping:0.72 initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            self.paletteView.alpha = 1;
+            self.paletteView.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:0.22 animations:^{
+            self.paletteView.alpha = 0;
+            self.paletteView.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        } completion:^(BOOL finished) {
+            self.paletteView.hidden = YES;
+            self.paletteView.transform = CGAffineTransformIdentity;
+        }];
+    }
+}
+
+- (void)buildEmptyView {
+    self.emptyView = [[UIView alloc] init];
+    self.emptyView.backgroundColor = [UIColor whiteColor];
+    [self.view addSubview:self.emptyView];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = @"荧光标记";
+    title.textColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    title.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.tag = 401;
+    [self.emptyView addSubview:title];
+
+    UILabel *sub = [[UILabel alloc] init];
+    sub.text = @"选一张图片，划字高亮、框选、箭头、打码";
+    sub.textColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    sub.font = [UIFont systemFontOfSize:15];
+    sub.textAlignment = NSTextAlignmentCenter;
+    sub.tag = 402;
+    [self.emptyView addSubview:sub];
+
+    NSArray<NSString *> *titles = @[@"从相册选择", @"粘贴剪贴板图片", @"拍照"];
+    NSArray<NSString *> *actions = @[@"pickFromLibrary", @"pasteFromClipboard", @"takePhoto"];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIVisualEffectView *glass = TMMakeGlassView(28);
+        glass.tag = 410 + (NSInteger)i;
+        [self.emptyView addSubview:glass];
+        UIButton *button = [self makeGlassButton:titles[i]
+                                          action:NSSelectorFromString(actions[i])];
+        button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        if (i == 0) {
+            glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.scrollView.frame = b;
+
+    CGFloat topY = safe.top + 6;
+    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
+    UIView *bar = self.topBar.contentView;
+    CGFloat barW = b.size.width - 28;
+    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
+    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
+    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
+    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
+    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
+
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+                                      b.size.width - 28, bottomH);
+    UIView *bb = self.bottomBar.contentView;
+    CGFloat bw = bb.bounds.size.width;
+    // v5.28: tool buttons were reparented to self.view long ago; the legacy
+    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
+    // became y=8 on screen). During a long-press drag the floating layout
+    // below skipped the dragged button, so it stayed at the top and then
+    // animated back down on release -- the "falls from above" bug.
+    self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
+    self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
+    self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
+    self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
+    // context row
+    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
+    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
+    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
+    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
+    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
+    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
+    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
+    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
+    CGFloat dotX = bw - 16 - 4 * 36;
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
+    }
+    self.paletteButton.frame = CGRectMake(dotX + 3 * 36, 74, 36, 40);
+    CGFloat btnW = (bw - 44) / 2;
+    [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
+    [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
+
+    [self centerContent];
+
+    [self syncUndoVisibility]; // catches direct undoStack removals
+    CGFloat safeBottom = safe.bottom;
+    self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
+    [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
+
+    // Floating UI layout
+    for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
+                                        self.undoGlass, self.optionsPanel]) {
+        UIView *sheen = [glass.contentView viewWithTag:999];
+        sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
+                                 glass.bounds.size.height * 0.55);
+        sheen.layer.sublayers.firstObject.frame = sheen.bounds;
+    }
+    self.closeGlass.frame = CGRectMake(16, safe.top + 6, 48, 48);
+    [self.closeGlass.contentView viewWithTag:601].frame = self.closeGlass.bounds;
+    self.shareGlass.frame = CGRectMake(b.size.width - 64, safe.top + 6, 48, 48);
+    [self.shareGlass.contentView viewWithTag:602].frame = self.shareGlass.bounds;
+    self.statusPill.frame = CGRectMake((b.size.width - 170) / 2, safe.top + 14, 170, 32);
+    self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
+
+    // Circular tools at the very bottom. v5.30 guard: with unreasonable
+    // bounds (early layout, safe area unset) skip the tool row entirely
+    // rather than writing buttons toward the top of the screen.
+    CGFloat rowY = b.size.height - safe.bottom - 88;
+    CGFloat itemW = b.size.width / MAX(1, (NSInteger)self.toolButtons.count);
+    BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
+    for (NSUInteger i = 0; toolRowSane && i < self.toolButtons.count; i++) {
+        CGFloat cx = i * itemW + itemW / 2;
+        if (self.toolButtons[i] != self.draggedToolButton) {
+            // Center + bounds, not frame: a press/drag scale transform may
+            // be active, and frame writes under a transform distort y.
+            self.toolButtons[i].bounds = CGRectMake(0, 0, 48, 48);
+            self.toolButtons[i].center = CGPointMake(cx, rowY + 27);
+        } else {
+            // Dragged button: x follows the finger, y is always locked to
+            // the tool row. Use center (transform is scaled while dragging).
+            UIButton *dragged = self.toolButtons[i];
+            dragged.center = CGPointMake(dragged.center.x, rowY + 27);
+        }
+        UIView *toolGlass = [self.toolButtons[i] viewWithTag:777];
+        toolGlass.frame = self.toolButtons[i].bounds;
+        [self.toolButtons[i] sendSubviewToBack:toolGlass];
+        self.toolLabels[i].frame = CGRectMake(i * itemW, rowY + 56, itemW, 16);
+    }
+    // Undo above the rightmost tool
+    CGFloat lastCX = (self.toolButtons.count - 1) * itemW + itemW / 2;
+    self.undoGlass.frame = CGRectMake(lastCX - 24, rowY - 60, 48, 48);
+    self.undoPillButton.frame = self.undoGlass.bounds;
+
+    // Options panel above the tool row
+    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
+    BOOL isText = (self.tool == TMToolText);
+    CGFloat panelW = b.size.width - 16;
+    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
+    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH);
+    CGFloat colorX = isText ? 54 : 16;
+    self.fontColorLabel.hidden = !isText;
+    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].hidden = !hasColor;
+        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
+    }
+    self.paletteButton.hidden = !hasColor;
+    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
+    // Background row (text only): none / white / black / yellow / library
+    self.bgColorLabel.hidden = !isText;
+    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;
+        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
+    }
+    self.bgPaletteButton.hidden = !isText;
+    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
+    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
+    self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
+    CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
+    self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
+
+    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
+    self.las

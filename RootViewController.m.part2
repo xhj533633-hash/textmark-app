@@ -1,3 +1,82 @@
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.scrollView.frame = b;
+
+    CGFloat topY = safe.top + 6;
+    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
+    UIView *bar = self.topBar.contentView;
+    CGFloat barW = b.size.width - 28;
+    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
+    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
+    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
+    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
+    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
+
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+                                      b.size.width - 28, bottomH);
+    UIView *bb = self.bottomBar.contentView;
+    CGFloat bw = bb.bounds.size.width;
+    // v5.28: tool buttons were reparented to self.view long ago; the legacy
+    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
+    // became y=8 on screen). During a long-press drag the floating layout
+    // below skipped the dragged button, so it stayed at the top and then
+    // animated back down on release -- the "falls from above" bug.
+    self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
+    self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
+    self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
+    self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
+    // context row
+    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
+    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
+    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
+    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
+    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
+    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
+    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
+    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
+    CGFloat dotX = bw - 16 - 4 * 36;
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
+    }
+    self.paletteButton.frame = CGRectMake(dotX + 3 * 36, 74, 36, 40);
+    CGFloat btnW = (bw - 44) / 2;
+    [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
+    [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
+
+    [self centerContent];
+
+    [self syncUndoVisibility]; // catches direct undoStack removals
+    [self syncDeleteVisibility];
+    CGFloat safeBottom = safe.bottom;
+    self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
+    [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
+
+    // Floating UI layout
+    for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
+                                        self.undoGlass, self.deleteGlass, self.optionsPanel]) {
+        UIView *sheen = [glass.contentView viewWithTag:999];
+        sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
+                                 glass.bounds.size.height * 0.55);
+        sheen.layer.sublayers.firstObject.frame = sheen.bounds;
+    }
+    self.closeGlass.frame = CGRectMake(16, safe.top + 6, 48, 48);
+    [self.closeGlass.contentView viewWithTag:601].frame = self.closeGlass.bounds;
+    self.shareGlass.frame = CGRectMake(b.size.width - 64, safe.top + 6, 48, 48);
+    [self.shareGlass.contentView viewWithTag:602].frame = self.shareGlass.bounds;
+    self.statusPill.frame = CGRectMake((b.size.width - 170) / 2, safe.top + 14, 170, 32);
+    self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
+
+    // v5.36: system tab bar at the bottom; guard against unreasonable
     // bounds (early layout / extension form) writing it off-screen.
     CGRect capsule = [self tmCapsuleFrame];
     CGFloat rowY = capsule.origin.y;
@@ -5,24 +84,31 @@
     if (toolRowSane) {
         self.toolTabBar.frame = capsule;
     }
-    // Options panel above the tool row. v5.38: editing an existing
-    // text element adds an 编辑内容 row, so the panel grows.
+    // Options panel above the tool row. v5.39: text panel carries
+    // 字色/底色/描边 rows + size slider; editing an existing text
+    // element adds the in-panel content field row.
     BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
     BOOL isText = (self.tool == TMToolText);
     BOOL editingText = isText && self.selectedIndex >= 0 &&
         self.selectedIndex < (NSInteger)self.elements.count &&
         [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText;
     CGFloat panelW = b.size.width - 16;
-    CGFloat panelH = hasColor ? (isText ? (editingText ? 204 : 160) : 112) : 60;
-    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above tab bar
-    self.editContentButton.hidden = !editingText;
-    self.editContentButton.frame = CGRectMake(16, 152, panelW - 32, 40);
+    CGFloat panelH = hasColor ? (isText ? (editingText ? 248 : 196) : 112) : 60;
+    // v5.39: while the keyboard is up the panel rides above it.
+    CGFloat panelY = rowY - panelH - 12;
+    if (self.keyboardHeight > 0) {
+        panelY = MIN(panelY, b.size.height - self.keyboardHeight - panelH - 12);
+        panelY = MAX(panelY, safe.top + 8);
+    }
+    self.optionsPanel.frame = CGRectMake(8, panelY, panelW, panelH);
+    self.editContentField.hidden = !editingText;
+    self.editContentField.frame = CGRectMake(16, 196, panelW - 32, 40);
 
     // Undo above the tab bar's right end; v5.38: while the options
     // panel is open both circles sit above the panel (8pt gap) so
     // they never overlap it, whatever the panel height.
     CGFloat actionY = self.optionsOpen
-        ? (rowY - panelH - 12) - 8 - 48
+        ? panelY - 8 - 48
         : rowY - 56;
     self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, actionY, 48, 48);
     self.undoPillButton.frame = self.undoGlass.bounds;
@@ -50,8 +136,19 @@
     }
     self.bgPaletteButton.hidden = !isText;
     self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+    // Outline row (text only, v5.39): none / presets / library
+    self.strokeColorLabel.hidden = !isText;
+    self.strokeColorLabel.frame = CGRectMake(16, 110, 34, 28);
+    self.strokeNoneButton.hidden = !isText;
+    self.strokeNoneButton.frame = CGRectMake(54, 104, 40, 40);
+    for (NSUInteger i = 0; i < self.strokeColorButtons.count; i++) {
+        self.strokeColorButtons[i].hidden = !isText;
+        self.strokeColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 104, 40, 40);
+    }
+    self.strokePaletteButton.hidden = !isText;
+    self.strokePaletteButton.frame = CGRectMake(54 + (self.strokeColorButtons.count + 1) * 40, 104, 40, 40);
     self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
-    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
+    CGFloat styleY = isText ? 152 : (hasColor ? 60 : 12);
     self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
     CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
     self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
@@ -129,6 +226,7 @@
 
 - (void)toolTapped:(UIButton *)sender {
     [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    [self.editContentField resignFirstResponder];
     self.tool = (TMTool)(sender.tag - 300);
     self.selectedIndex = -1;
     // Display-only clamp; toolScales keeps the real (possibly >2.6) scale.
@@ -322,6 +420,7 @@
 
 - (void)openPalette {
     self.pickingBG = NO;
+    self.pickingStroke = NO;
     UIColorPickerViewController *picker = [[UIColorPickerViewController alloc] init];
     picker.selectedColor = self.currentColor;
     picker.supportsAlpha = NO;
@@ -333,6 +432,11 @@
     if (self.pickingBG) {
         self.textBGRGBA = TMColorToRGBA(viewController.selectedColor);
         [self applyTextBG];
+        return;
+    }
+    if (self.pickingStroke) {
+        self.textStrokeRGBA = TMColorToRGBA(viewController.selectedColor);
+        [self applyTextStroke];
         return;
     }
     self.currentColor = viewController.selectedColor;
@@ -1265,39 +1369,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 @"rgba": TMColorToRGBA(weakSelf.currentColor),
                 @"scale": @([weakSelf currentScale]),
                 @"bgRGBA": weakSelf.textBGRGBA ?: [NSNull null],
+                @"strokeRGBA": weakSelf.textStrokeRGBA ?: [NSNull null],
             } mutableCopy]];
-            [weakSelf.overlay setNeedsDisplay];
-        }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)editTextElementAtIndex:(NSInteger)index {
-    NSMutableDictionary *el = self.elements[index];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"编辑文字"
-        message:nil preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.text = el[@"string"];
-        field.returnKeyType = UIReturnKeyDone;
-    }];
-    __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive
-        handler:^(UIAlertAction *action) {
-            [weakSelf pushUndo];
-            [weakSelf.elements removeObjectAtIndex:index];
-            weakSelf.selectedIndex = -1;
-            if (weakSelf.optionsOpen) [weakSelf hideOptionsPanel];
-            [weakSelf.overlay setNeedsDisplay];
-            [weakSelf syncDeleteVisibility];
-        }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *action) {
-            NSString *text = alert.textFields.firstObject.text;
-            if (text.length == 0) return;
-            [weakSelf pushUndo];
-            el[@"string"] = text;
-            el[@"rgba"] = TMColorToRGBA(weakSelf.currentColor);
-            el[@"scale"] = @([weakSelf currentScale]);
             [weakSelf.overlay setNeedsDisplay];
         }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -1419,15 +1492,30 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             [bgColor setFill];
             [bgPath fill];
             rect = CGRectInset(rect, fontSize * 0.38, fontSize * 0.20);
-        } else {
+        } else if (![el[@"strokeRGBA"] isKindOfClass:[NSArray class]]) {
             CGContextSetShadowWithColor(ctx, CGSizeMake(0, fontSize * 0.04),
                                         fontSize * 0.08,
                                         [UIColor colorWithWhite:0 alpha:0.45].CGColor);
         }
-        [el[@"string"] drawInRect:rect withAttributes:@{
+        NSMutableDictionary *attrs = [@{
             NSFontAttributeName: font,
             NSForegroundColorAttributeName: TMColorFromRGBA(el[@"rgba"]),
-        }];
+        } mutableCopy];
+        if ([el[@"strokeRGBA"] isKindOfClass:[NSArray class]]) {
+            // v5.39 outline: negative stroke width = stroke + fill,
+            // fill painted over the inner half, so the visible rim
+            // is ~8% of the font size outside the glyph and the
+            // letterforms are not eaten. No drop shadow under an
+            // outline (it would muddy the rim).
+            attrs[NSStrokeColorAttributeName] =
+                TMColorFromRGBA(el[@"strokeRGBA"]);
+            attrs[NSStrokeWidthAttributeName] = @(-16.0);
+            if (!bgColor) {
+                // Give the rim room so drawInRect does not clip it.
+                rect = CGRectInset(rect, -fontSize * 0.14, -fontSize * 0.14);
+            }
+        }
+        [el[@"string"] drawInRect:rect withAttributes:attrs];
         CGContextRestoreGState(ctx);
     }
 }

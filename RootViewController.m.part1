@@ -174,8 +174,6 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, assign) BOOL stylePopoverOpen;
 @property (nonatomic, assign) BOOL needsFit;
 @property (nonatomic, assign) CGSize lastLayoutSize;
-@property (nonatomic, assign) CGFloat lastLayoutSafeTop;    // v5.44
-@property (nonatomic, assign) CGFloat lastLayoutSafeBottom; // v5.44
 @property (nonatomic, strong) UIVisualEffectView *optionsPanel;
 @property (nonatomic, strong) UIVisualEffectView *undoGlass;
 @property (nonatomic, strong) UIVisualEffectView *deleteGlass; // v5.37
@@ -316,12 +314,6 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.scrollView.showsVerticalScrollIndicator = NO;
     self.scrollView.panGestureRecognizer.minimumNumberOfTouches = 2;
     self.scrollView.delaysContentTouches = NO;
-    // v5.42: we compute contentInset ourselves in centerContent;
-    // stop the system adding safe-area insets on top of it.
-    if (@available(iOS 11.0, *)) {
-        self.scrollView.contentInsetAdjustmentBehavior =
-            UIScrollViewContentInsetAdjustmentNever;
-    }
     [self.view addSubview:self.scrollView];
 
     self.contentView = [[UIView alloc] init];
@@ -1816,67 +1808,3 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         if (i == 0) {
             glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        button.tag = 420 + (NSInteger)i;
-        [glass.contentView addSubview:button];
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    self.scrollView.frame = b;
-
-    CGFloat topY = safe.top + 6;
-    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
-    UIView *bar = self.topBar.contentView;
-    CGFloat barW = b.size.width - 28;
-    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
-    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
-    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
-    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
-    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
-
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
-                                      b.size.width - 28, bottomH);
-    UIView *bb = self.bottomBar.contentView;
-    CGFloat bw = bb.bounds.size.width;
-    // v5.28: tool buttons were reparented to self.view long ago; the legacy
-    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
-    // became y=8 on screen). During a long-press drag the floating layout
-    // below skipped the dragged button, so it stayed at the top and then
-    // animated back down on release -- the "falls from above" bug.
-    self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
-    self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
-    self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
-    self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
-    // context row
-    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
-    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
-    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
-    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
-    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
-    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
-    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
-    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
-    CGFloat dotX = bw - 16 - 4 * 36;
-    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
-        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
-    }
-    self.paletteButton.frame = CGRectMake(dotX + 3 * 36, 74, 36, 40);
-    CGFloat btnW = (bw - 44) / 2;
-    [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
-    [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
-
-    [self centerContent];
-
-    [self syncUndoVisibility]; // catches direct undoStack removals
-    [self syncDeleteVisibility];
-    CGFloat safeBottom = safe.bottom;
-    self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
-    [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
-
-    // Floating UI layout

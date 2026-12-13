@@ -1,3 +1,67 @@
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.scrollView.frame = b;
+
+    CGFloat topY = safe.top + 6;
+    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
+    UIView *bar = self.topBar.contentView;
+    CGFloat barW = b.size.width - 28;
+    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
+    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
+    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
+    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
+    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
+
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+                                      b.size.width - 28, bottomH);
+    UIView *bb = self.bottomBar.contentView;
+    CGFloat bw = bb.bounds.size.width;
+    // v5.28: tool buttons were reparented to self.view long ago; the legacy
+    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
+    // became y=8 on screen). During a long-press drag the floating layout
+    // below skipped the dragged button, so it stayed at the top and then
+    // animated back down on release -- the "falls from above" bug.
+    self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
+    self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
+    self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
+    self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
+    // context row
+    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
+    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
+    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
+    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
+    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
+    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
+    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
+    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
+    CGFloat dotX = bw - 16 - 4 * 36;
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
+    }
+    self.paletteButton.frame = CGRectMake(dotX + 3 * 36, 74, 36, 40);
+    CGFloat btnW = (bw - 44) / 2;
+    [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
+    [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
+
+    [self centerContent];
+
+    [self syncUndoVisibility]; // catches direct undoStack removals
+    [self syncDeleteVisibility];
+    CGFloat safeBottom = safe.bottom;
+    self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
+    [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
+
+    // Floating UI layout
     for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
                                         self.undoGlass, self.deleteGlass, self.optionsPanel]) {
         UIView *sheen = [glass.contentView viewWithTag:999];
@@ -91,42 +155,14 @@
     self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
     self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
 
-    // v5.44: geometry = bounds size AND safe-area insets. The real
-    // bug behind "主应用跑右下角 / 扩展放大": fit was computed
-    // while the geometry was still transitional -- main app during
-    // the PHPicker dismiss animation (presenting view scaled, safe
-    // area mid-change), extension while the share sheet was still
-    // settling to its final height. Afterwards the bounds SIZE
-    // often never changed again (only safeAreaInsets did), so the
-    // old sizeChanged check never refit, while centerContent kept
-    // rewriting contentInset for the new geometry without touching
-    // contentOffset -- inset and offset fell out of sync and the
-    // image sat displaced (bottom-right in the app, oversized in
-    // the extension where fit ran against the taller pre-settle
-    // sheet). Refit whenever the full geometry changes while the
-    // user is still at fit zoom; once they pinch away from fit,
-    // layout changes never steal the zoom back.
-    BOOL geometryChanged =
-        !CGSizeEqualToSize(b.size, self.lastLayoutSize) ||
-        fabs(safe.top - self.lastLayoutSafeTop) > 0.5 ||
-        fabs(safe.bottom - self.lastLayoutSafeBottom) > 0.5;
+    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
     self.lastLayoutSize = b.size;
-    self.lastLayoutSafeTop = safe.top;
-    self.lastLayoutSafeBottom = safe.bottom;
-    CGFloat minZoom = self.scrollView.minimumZoomScale;
-    BOOL atFitZoom = fabs(self.scrollView.zoomScale - minZoom) <=
-                     MAX(0.001, minZoom * 0.01);
-    BOOL geometrySane = b.size.width >= 200 && b.size.height >= 300 &&
-                        [self visibleHeight] >= 200;
-    if (self.image && geometrySane &&
-        (self.needsFit || (geometryChanged && atFitZoom))) {
+    BOOL atFitZoom = fabs(self.scrollView.zoomScale -
+                          self.scrollView.minimumZoomScale) < 0.001;
+    if (self.image && b.size.width > 0 &&
+        (self.needsFit || (sizeChanged && atFitZoom))) {
         self.needsFit = NO;
-        // v5.43: fit from contentSize (true pixels), never
-        // contentView.bounds -- bounds is transform-sensitive.
-        CGSize pixelSize = self.scrollView.contentSize;
-        if (pixelSize.width <= 0 || pixelSize.height <= 0) {
-            self.needsFit = YES;
-        } else {
+        CGSize pixelSize = self.contentView.bounds.size;
         CGFloat fit = MIN(b.size.width / pixelSize.width,
                           [self visibleHeight] / pixelSize.height);
         fit = MIN(fit, 1.0); // never upscale past native pixels
@@ -137,7 +173,6 @@
         self.scrollView.contentOffset = CGPointMake(-self.scrollView.contentInset.left,
                                                      -self.scrollView.contentInset.top);
         [self updateOverlayScale];
-        }
     }
 
     for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
@@ -158,57 +193,32 @@
     }
 }
 
-// v5.42: usable editing area = full height from just under the top
-// X/save glass row (safe.top + 6, 48 tall) to 10pt above the tab
-// bar. No reserved blank for the panel/undo circles -- they float
-// over the image.
-- (void)tmVisibleTop:(CGFloat *)top bottom:(CGFloat *)bottom {
-    CGFloat h = self.view.bounds.size.height;
-    CGFloat t = self.view.safeAreaInsets.top + 58;
-    CGFloat b = [self tmCapsuleFrame].origin.y - 10;
-    if (b - t < 100) { t = 0; b = h; } // degenerate early layout
-    if (top) *top = t;
-    if (bottom) *bottom = b;
-}
-
-- (UIEdgeInsets)tmContentInsetForZoom:(CGFloat)zoom {
+- (void)centerContent {
     CGSize boundsSize = self.scrollView.bounds.size;
-    // v5.42 fix: contentSize is in unzoomed image pixels. Centering
-    // must use the on-screen (zoomed) size -- with raw pixels every
-    // real photo looked "taller than the screen", fell into the
-    // zero-inset branch and sat flush against the top.
-    if (zoom <= 0) zoom = 1;
-    CGSize contentSize = CGSizeMake(self.scrollView.contentSize.width * zoom,
-                                    self.scrollView.contentSize.height * zoom);
-    CGFloat topVisible, bottomVisible;
-    [self tmVisibleTop:&topVisible bottom:&bottomVisible];
+    CGSize contentSize = self.scrollView.contentSize;
+    CGFloat topVisible = self.view.safeAreaInsets.top + 4;
+    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
+    if (bottomVisible < 100) bottomVisible = boundsSize.height - 84;
     CGFloat availH = MAX(100.0, bottomVisible - topVisible);
     CGFloat insetX = MAX(0, (boundsSize.width - contentSize.width) / 2);
     CGFloat insetTop, insetBottom;
     if (contentSize.height <= availH) {
-        // Bottom-anchored: image bottom sits 10pt above the tab bar
-        // (bottomVisible), any leftover space goes on top. At fit
-        // zoom a tall image fills availH exactly, so top lands just
-        // under the X/save row and bottom hugs the tab bar.
-        insetTop = bottomVisible - contentSize.height;
-        insetBottom = boundsSize.height - bottomVisible;
+        insetTop = topVisible + (availH - contentSize.height) / 2;
+        insetBottom = (boundsSize.height - bottomVisible) + (availH - contentSize.height) / 2;
     } else {
         // v5.27: zoomed content may slide under the floating glass
         // controls (that's what makes the glass read as glass).
+        // Fit-size content keeps the branch above, so fit feel is same.
         insetTop = 0;
         insetBottom = 0;
     }
-    return UIEdgeInsetsMake(insetTop, insetX, insetBottom, insetX);
-}
-
-- (void)centerContent {
-    self.scrollView.contentInset =
-        [self tmContentInsetForZoom:self.scrollView.zoomScale];
+    self.scrollView.contentInset = UIEdgeInsetsMake(insetTop, insetX, insetBottom, insetX);
 }
 
 - (CGFloat)visibleHeight {
-    CGFloat topVisible, bottomVisible;
-    [self tmVisibleTop:&topVisible bottom:&bottomVisible];
+    CGFloat topVisible = self.view.safeAreaInsets.top + 4;
+    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
+    if (bottomVisible < 100) bottomVisible = self.view.bounds.size.height - 84;
     return MAX(100.0, bottomVisible - topVisible);
 }
 
@@ -457,27 +467,13 @@
 }
 
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
-    if (results.count == 0) {
-        [picker dismissViewControllerAnimated:YES completion:nil];
-        return;
-    }
-    // v5.44: load the image only AFTER the dismiss animation has
-    // finished. Previously dismiss and loadObject raced: loadImage
-    // usually landed mid-dismiss, when this view was still scaled
-    // down behind the sheet and its safeAreaInsets were mid-change,
-    // so the fit was computed against transitional geometry and
-    // never recomputed (bounds size stays constant through a sheet
-    // dismiss -- only the safe area moves).
-    NSItemProvider *provider = results.firstObject.itemProvider;
-    [picker dismissViewControllerAnimated:YES completion:^{
-        [provider loadObjectOfClass:[UIImage class]
-            completionHandler:^(id<NSItemProviderReading> object, NSError *error) {
-                if (![object isKindOfClass:[UIImage class]]) return;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self loadImage:(UIImage *)object];
-                });
-            }];
-    }];
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if (results.count == 0) return;
+    [results.firstObject.itemProvider loadObjectOfClass:[UIImage class]
+        completionHandler:^(id<NSItemProviderReading> object, NSError *error) {
+            if (![object isKindOfClass:[UIImage class]]) return;
+            dispatch_async(dispatch_get_main_queue(), ^{ [self loadImage:(UIImage *)object]; });
+        }];
 }
 
 - (void)pasteFromClipboard {
@@ -499,11 +495,9 @@
 
 - (void)imagePickerController:(UIImagePickerController *)picker
 didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    [picker dismissViewControllerAnimated:YES completion:nil];
     UIImage *img = info[UIImagePickerControllerOriginalImage];
-    // v5.44: same as PHPicker -- fit after dismiss, not during it.
-    [picker dismissViewControllerAnimated:YES completion:^{
-        if (img) [self loadImage:img];
-    }];
+    if (img) [self loadImage:img];
 }
 
 - (void)loadImage:(UIImage *)image {
@@ -516,21 +510,6 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
     CGSize pixelSize = CGSizeMake(self.image.size.width * self.image.scale,
                                   self.image.size.height * self.image.scale);
-    // v5.43: reset zoom BEFORE touching contentView.frame. The
-    // scroll view zooms by putting a scale transform on contentView;
-    // setting frame under that transform makes UIKit inflate
-    // bounds by 1/oldZoom (frame = bounds * transform), so on
-    // 换图 contentView.bounds ended up several times the real
-    // pixel size. The fit zoom was then computed from that bogus
-    // bounds while centerContent used contentSize -- the two
-    // disagreed, insets ballooned, and the photo landed in the
-    // bottom-right corner mostly off-screen.
-    self.scrollView.minimumZoomScale = 0.01;
-    self.scrollView.maximumZoomScale = 4.0;
-    self.scrollView.zoomScale = 1.0;
-    self.contentView.transform = CGAffineTransformIdentity;
-    self.scrollView.contentInset = UIEdgeInsetsZero;
-    self.scrollView.contentOffset = CGPointZero;
     self.contentView.frame = CGRectMake(0, 0, pixelSize.width, pixelSize.height);
     self.imageView.frame = self.contentView.bounds;
     self.imageView.image = self.image;
@@ -551,16 +530,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.emptyView.hidden = YES;
     self.needsFit = YES;
     [self.view setNeedsLayout];
-    // v5.44: do NOT force a synchronous layout here. loadImage can
-    // be called while the view geometry is still transitional
-    // (picker dismiss / share-sheet settle); forcing layoutIfNeeded
-    // consumed needsFit against that geometry. Defer to the next
-    // runloop so the fit runs on settled bounds+safe area, and let
-    // viewDidLayoutSubviews' geometry-change refit mop up any
-    // later settle. Both entry points share this path.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (self.needsFit) [self.view layoutIfNeeded];
-    });
+    [self.view layoutIfNeeded];
     [self syncUndoVisibility]; // stack was cleared above
 
     // v5.36: system tab bar needs no entrance stagger (and glass
@@ -573,17 +543,11 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
 - (void)fitToScreen {
     if (!self.image) return;
-    // v5.43: compute the inset for the TARGET zoom. Reading
-    // contentInset right after starting an animated zoom gave the
-    // stale pre-animation inset, so the offset landed wrong.
-    CGFloat target = self.scrollView.minimumZoomScale;
-    UIEdgeInsets inset = [self tmContentInsetForZoom:target];
-    [UIView animateWithDuration:0.3 animations:^{
-        self.scrollView.zoomScale = target;
-        self.scrollView.contentInset = inset;
-        self.scrollView.contentOffset =
-            CGPointMake(-inset.left, -inset.top);
-    }];
+    [self.scrollView setZoomScale:self.scrollView.minimumZoomScale animated:YES];
+    [self centerContent];
+    [self.scrollView setContentOffset:CGPointMake(-self.scrollView.contentInset.left,
+                                                   -self.scrollView.contentInset.top)
+                             animated:YES];
 }
 
 #pragma mark - OCR

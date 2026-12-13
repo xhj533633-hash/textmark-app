@@ -1,3 +1,20 @@
+    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, rowY - 56, 48, 48);
+    self.undoPillButton.frame = self.undoGlass.bounds;
+
+    // Options panel above the tool row
+    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
+    BOOL isText = (self.tool == TMToolText);
+    CGFloat panelW = b.size.width - 16;
+    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
+    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above capsule
+    CGFloat colorX = isText ? 54 : 16;
+    self.fontColorLabel.hidden = !isText;
+    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].hidden = !hasColor;
+        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
+    }
+    self.paletteButton.hidden = !hasColor;
     self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
     // Background row (text only): none / white / black / yellow / library
     self.bgColorLabel.hidden = !isText;
@@ -115,21 +132,28 @@
         // v5.32: no border/ring at all; selected = gray inner pill only.
         button.backgroundColor = [UIColor clearColor];
         button.layer.borderWidth = 0;
-        if (i < self.toolHighlights.count) {
-            self.toolHighlights[i].hidden = !selected;
-        }
-        button.tintColor = selected
-            ? [UIColor colorWithWhite:0.05 alpha:1.0]
-            : [UIColor colorWithWhite:0.0 alpha:0.75];
         if (i < self.toolLabels.count) {
             self.toolLabels[i].font = selected
                 ? [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold]
                 : [UIFont systemFontOfSize:11];
-            self.toolLabels[i].textColor = selected
-                ? [UIColor colorWithWhite:0.05 alpha:1.0]
-                : [UIColor colorWithWhite:0.0 alpha:0.75];
         }
     }
+    // Icon/label colors cross over with the pill; pill flows to slot.
+    void (^applyColors)(void) = ^{
+        for (NSUInteger i = 0; i < self.toolButtons.count; i++) {
+            BOOL selected = (self.toolButtons[i].tag - 300 == self.tool);
+            self.toolButtons[i].tintColor = selected
+                ? [UIColor colorWithWhite:0.05 alpha:1.0]
+                : [UIColor colorWithWhite:0.0 alpha:0.75];
+            if (i < self.toolLabels.count)
+                self.toolLabels[i].textColor = selected
+                    ? [UIColor colorWithWhite:0.05 alpha:1.0]
+                    : [UIColor colorWithWhite:0.0 alpha:0.75];
+        }
+    };
+    if ([self tmReduceMotion]) applyColors();
+    else [UIView animateWithDuration:0.35 animations:applyColors];
+    [self tmFlowSelectionPillAnimated:YES];
     BOOL isHighlight = (self.tool == TMToolHighlight);
     BOOL needsSize = (self.tool == TMToolBlur);
     BOOL needsScale = (self.tool == TMToolRect || self.tool == TMToolArrow ||
@@ -396,10 +420,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         for (NSUInteger i = 0; i < self.toolButtons.count; i++) {
             UIButton *button = self.toolButtons[i];
             UILabel *label = i < self.toolLabels.count ? self.toolLabels[i] : nil;
-            UIView *highlight = i < self.toolHighlights.count ? self.toolHighlights[i] : nil;
             button.alpha = 0;
             label.alpha = 0;
-            highlight.alpha = 0;
             if (!reduce) {
                 // v5.30: alpha + scale only, no vertical travel.
                 button.transform = CGAffineTransformMakeScale(0.98, 0.98);
@@ -409,9 +431,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 button.alpha = 1;
                 button.transform = CGAffineTransformIdentity;
                 label.alpha = 1;
-                highlight.alpha = 1;
             } completion:nil];
         }
+        self.selectionPill.alpha = 0;
+        [self tmSmoothAnimate:0.55 delay:0.14 animations:^{
+            self.selectionPill.alpha = 1;
+        } completion:nil];
     }
 
     self.statusLabel.text = @"识别文字中…";

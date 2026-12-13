@@ -1,6 +1,6 @@
 Package: com.jack.textmark
 Name: TextMark
-Version: 5.32
+Version: 5.33
 Architecture: iphoneos-arm64
 Description: Highlight or redact text in screenshots by swiping over OCR-detected text
 Maintainer: jack

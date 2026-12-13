@@ -1,68 +1,4 @@
-5, 0.85);
-        } completion:^(BOOL finished) {
-            self.paletteView.hidden = YES;
-            self.paletteView.transform = CGAffineTransformIdentity;
-        }];
-    }
-}
-
-- (void)buildEmptyView {
-    self.emptyView = [[UIView alloc] init];
-    self.emptyView.backgroundColor = [UIColor whiteColor];
-    [self.view addSubview:self.emptyView];
-
-    UILabel *title = [[UILabel alloc] init];
-    title.text = @"荧光标记";
-    title.textColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-    title.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
-    title.textAlignment = NSTextAlignmentCenter;
-    title.tag = 401;
-    [self.emptyView addSubview:title];
-
-    UILabel *sub = [[UILabel alloc] init];
-    sub.text = @"选一张图片，划字高亮、框选、箭头、打码";
-    sub.textColor = [UIColor colorWithWhite:0.0 alpha:0.55];
-    sub.font = [UIFont systemFontOfSize:15];
-    sub.textAlignment = NSTextAlignmentCenter;
-    sub.tag = 402;
-    [self.emptyView addSubview:sub];
-
-    NSArray<NSString *> *titles = @[@"从相册选择", @"粘贴剪贴板图片", @"拍照"];
-    NSArray<NSString *> *actions = @[@"pickFromLibrary", @"pasteFromClipboard", @"takePhoto"];
-    for (NSUInteger i = 0; i < titles.count; i++) {
-        UIVisualEffectView *glass = TMMakeGlassView(28);
-        glass.tag = 410 + (NSInteger)i;
-        [self.emptyView addSubview:glass];
-        UIButton *button = [self makeGlassButton:titles[i]
-                                          action:NSSelectorFromString(actions[i])];
-        button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        if (i == 0) {
-            glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        }
-        button.tag = 420 + (NSInteger)i;
-        [glass.contentView addSubview:button];
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    self.scrollView.frame = b;
-
-    CGFloat topY = safe.top + 6;
-    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
-    UIView *bar = self.topBar.contentView;
-    CGFloat barW = b.size.width - 28;
-    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
-    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
-    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
-    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
-    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
-
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
                                       b.size.width - 28, bottomH);
     UIView *bb = self.bottomBar.contentView;
     CGFloat bw = bb.bounds.size.width;
@@ -756,6 +692,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         bounds = [el[@"rect"] CGRectValue];
     }
     CGFloat pad = [self minImageDim] * 0.035;
+    if (type == TMToolText && [el[@"strokeRGBA"] isKindOfClass:[NSArray class]]) {
+        // v5.48: fused outline ring extends past the text rect.
+        CGFloat w = el[@"strokeWidth"]
+            ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 16;
+        pad += [self fontSizeForElement:el] * (w / 200.0 + 0.06);
+    }
     return CGRectInset(bounds, -pad, -pad);
 }
 
@@ -1462,6 +1404,84 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     return [self minImageDim] * 0.042 * [self scaleOfElement:el];
 }
 
+
+// v5.48: sticker-style outline — the whole text silhouette dilated by
+// `radius`, so neighbouring strokes/characters fuse and only the outer
+// ring shows (unlike NSStrokeWidth, which outlines every stroke).
+// Returns a stroke-coloured image of `textSize` expanded by `pad` on
+// every side; cached per string/font/colour/width.
+- (UIImage *)textOutlineImageForString:(NSString *)string
+                                  font:(UIFont *)font
+                              textSize:(CGSize)textSize
+                           strokeColor:(UIColor *)strokeColor
+                                radius:(CGFloat)radius
+                                   pad:(CGFloat)pad {
+    CGFloat r, g, b, a;
+    [strokeColor getRed:&r green:&g blue:&b alpha:&a];
+    NSString *key = [NSString stringWithFormat:@"%@|%.1f|%.3f,%.3f,%.3f|%.2f",
+                     string, font.pointSize, r, g, b, radius];
+    UIImage *cached = self.textOutlineCache[key];
+    if (cached) return cached;
+    if (self.textOutlineCache.count > 64) [self.textOutlineCache removeAllObjects];
+
+    CGSize canvas = CGSizeMake(ceil(textSize.width + pad * 2),
+                               ceil(textSize.height + pad * 2));
+    if (canvas.width < 1 || canvas.height < 1) return nil;
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat preferredFormat];
+    format.opaque = NO;
+    format.scale = 1.0; // element coords are already image pixels
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format];
+    NSDictionary *maskAttrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: [UIColor whiteColor],
+    };
+    UIImage *mask = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        [string drawInRect:CGRectMake(pad, pad, textSize.width, textSize.height)
+            withAttributes:maskAttrs];
+    }];
+
+    UIImage *dilated = nil;
+    if (mask.CGImage) {
+        static CIContext *ciContext;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            ciContext = [CIContext contextWithOptions:nil];
+        });
+        CIImage *ci = [CIImage imageWithCGImage:mask.CGImage];
+        CIFilter *filter = [CIFilter filterWithName:@"CIMorphologyMaximum"];
+        [filter setValue:ci forKey:kCIInputImageKey];
+        [filter setValue:@(radius) forKey:@"inputRadius"];
+        CIImage *output = filter.outputImage;
+        if (output) {
+            CGImageRef cg = [ciContext createCGImage:output fromRect:ci.extent];
+            if (cg) {
+                dilated = [UIImage imageWithCGImage:cg];
+                CGImageRelease(cg);
+            }
+        }
+    }
+    if (!dilated) {
+        // Fallback: stamp the mask in a ring of offsets (approximate fuse).
+        dilated = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+            for (NSInteger i = 0; i < 24; i++) {
+                CGFloat ang = i * M_PI / 12.0;
+                [mask drawAtPoint:CGPointMake(cos(ang) * radius, sin(ang) * radius)];
+            }
+            [mask drawAtPoint:CGPointZero];
+        }];
+    }
+    UIImage *outline = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+        [strokeColor setFill];
+        UIRectFill(CGRectMake(0, 0, canvas.width, canvas.height));
+        CGContextSetBlendMode(rc.CGContext, kCGBlendModeDestinationIn);
+        [dilated drawInRect:CGRectMake(0, 0, canvas.width, canvas.height)];
+    }];
+    if (outline) self.textOutlineCache[key] = outline;
+    return outline;
+}
+
 - (void)drawElement:(NSDictionary *)el inContext:(CGContextRef)ctx size:(CGSize)size {
     TMTool type = (TMTool)[el[@"type"] integerValue];
     CGFloat minDim = [self minImageDim];
@@ -1563,27 +1583,28 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                                         fontSize * 0.08,
                                         [UIColor colorWithWhite:0 alpha:0.45].CGColor);
         }
-        NSMutableDictionary *attrs = [@{
+        NSDictionary *attrs = @{
             NSFontAttributeName: font,
             NSForegroundColorAttributeName: TMColorFromRGBA(el[@"rgba"]),
-        } mutableCopy];
+        };
         if ([el[@"strokeRGBA"] isKindOfClass:[NSArray class]]) {
-            // v5.39 outline: negative stroke width = stroke + fill,
-            // fill painted over the inner half, so the visible rim
-            // is ~8% of the font size outside the glyph and the
-            // letterforms are not eaten. No drop shadow under an
-            // outline (it would muddy the rim).
-            attrs[NSStrokeColorAttributeName] =
-                TMColorFromRGBA(el[@"strokeRGBA"]);
-            // v5.47: per-element width (old elements default 16).
+            // v5.48: outline is one fused ring around the whole text
+            // (sticker style), not per-stroke. Width slider keeps the
+            // v5.47 mapping: visible rim = fontSize * width / 200.
             CGFloat strokeWidth = el[@"strokeWidth"]
                 ? MAX(0, MIN(40, [el[@"strokeWidth"] doubleValue])) : 16;
-            attrs[NSStrokeWidthAttributeName] = @(-strokeWidth);
-            if (!bgColor) {
-                // Give the rim room so drawInRect does not clip it:
-                // visible rim is half the stroke width (% of font).
-                CGFloat pad = fontSize * (strokeWidth / 200.0 + 0.06);
-                rect = CGRectInset(rect, -pad, -pad);
+            CGFloat radius = fontSize * strokeWidth / 200.0;
+            if (radius > 0.25) {
+                CGFloat pad = radius + fontSize * 0.06;
+                UIImage *outline = [self textOutlineImageForString:el[@"string"]
+                                                              font:font
+                                                          textSize:rect.size
+                                                       strokeColor:TMColorFromRGBA(el[@"strokeRGBA"])
+                                                            radius:radius
+                                                               pad:pad];
+                if (outline) {
+                    [outline drawInRect:CGRectInset(rect, -pad, -pad)];
+                }
             }
         }
         [el[@"string"] drawInRect:rect withAttributes:attrs];

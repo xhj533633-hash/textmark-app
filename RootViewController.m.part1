@@ -241,6 +241,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *elements;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *undoStack;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, UIImage *> *blurCache;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *textOutlineCache; // v5.48
 
 @property (nonatomic, assign) TMTool tool;
 @property (nonatomic, assign) NSInteger mode;      // 0 高亮 1 遮盖 (highlight tool)
@@ -278,6 +279,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.elements = [NSMutableArray array];
     self.undoStack = [NSMutableArray array];
     self.blurCache = [NSMutableDictionary dictionary];
+    self.textOutlineCache = [NSMutableDictionary dictionary];
     self.chars = @[];
     self.tool = TMToolHighlight;
     self.sizeIndex = 1;
@@ -1838,4 +1840,68 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     } else {
         [UIView animateWithDuration:0.22 animations:^{
             self.paletteView.alpha = 0;
-            self.paletteView.transform = CGAffineTransformMakeScale(0.8
+            self.paletteView.transform = CGAffineTransformMakeScale(0.85, 0.85);
+        } completion:^(BOOL finished) {
+            self.paletteView.hidden = YES;
+            self.paletteView.transform = CGAffineTransformIdentity;
+        }];
+    }
+}
+
+- (void)buildEmptyView {
+    self.emptyView = [[UIView alloc] init];
+    self.emptyView.backgroundColor = [UIColor whiteColor];
+    [self.view addSubview:self.emptyView];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.text = @"荧光标记";
+    title.textColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+    title.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.tag = 401;
+    [self.emptyView addSubview:title];
+
+    UILabel *sub = [[UILabel alloc] init];
+    sub.text = @"选一张图片，划字高亮、框选、箭头、打码";
+    sub.textColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    sub.font = [UIFont systemFontOfSize:15];
+    sub.textAlignment = NSTextAlignmentCenter;
+    sub.tag = 402;
+    [self.emptyView addSubview:sub];
+
+    NSArray<NSString *> *titles = @[@"从相册选择", @"粘贴剪贴板图片", @"拍照"];
+    NSArray<NSString *> *actions = @[@"pickFromLibrary", @"pasteFromClipboard", @"takePhoto"];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIVisualEffectView *glass = TMMakeGlassView(28);
+        glass.tag = 410 + (NSInteger)i;
+        [self.emptyView addSubview:glass];
+        UIButton *button = [self makeGlassButton:titles[i]
+                                          action:NSSelectorFromString(actions[i])];
+        button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        if (i == 0) {
+            glass.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+            [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.scrollView.frame = b;
+
+    CGFloat topY = safe.top + 6;
+    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
+    UIView *bar = self.topBar.contentView;
+    CGFloat barW = b.size.width - 28;
+    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
+    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
+    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
+    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
+    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
+
+    CGFloat bottomH = 166;
+    self.bottomBar.

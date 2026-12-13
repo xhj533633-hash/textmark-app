@@ -157,6 +157,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, strong) UIButton *mainButton;
 @property (nonatomic, strong) UIView *paletteView;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *toolLabels;
+@property (nonatomic, strong) NSMutableArray<UIView *> *toolHighlights; // v5.32 selected gray pill
 @property (nonatomic, strong) NSMutableArray<UIButton *> *actionButtons;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *actionLabels;
 @property (nonatomic, strong) NSMutableArray<UIImage *> *toolImages;
@@ -277,6 +278,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.colorButtons = [NSMutableArray array];
     self.colorDotViews = [NSMutableArray array];
     self.toolLabels = [NSMutableArray array];
+    self.toolHighlights = [NSMutableArray array];
     self.actionButtons = [NSMutableArray array];
     self.actionLabels = [NSMutableArray array];
     self.toolImages = [NSMutableArray array];
@@ -821,25 +823,26 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         self.toolLabels = orderedLabels;
     }
     self.contextPill.hidden = YES;
-    self.toolBar = TMMakeGlassView(28);
-    self.toolBar.hidden = YES;
+    // v5.32: floating glass capsule; radius = half height.
+    self.toolBar = TMMakeGlassView(36);
     [self.view addSubview:self.toolBar];
     for (UIButton *button in self.toolButtons) {
         [button removeFromSuperview];
-        // v5.27: true glass circle behind the icon; button stays clear
-        // so the image refracts through when it slides underneath.
+        // v5.32: no ring, no border, no per-tool glass circle (that pair
+        // was the gray/blue double-outline bug). Selection is shown only
+        // by the gray inner pill behind icon+label.
         button.backgroundColor = [UIColor clearColor];
-        button.layer.cornerRadius = 24;
-        button.layer.borderWidth = 0.5;
-        button.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.06].CGColor;
+        button.layer.cornerRadius = 0;
+        button.layer.borderWidth = 0;
         button.layer.shadowOpacity = 0;
-        UIVisualEffectView *toolGlass = TMMakeGlassView(24);
-        toolGlass.tag = 777;
-        toolGlass.userInteractionEnabled = NO;
-        toolGlass.frame = button.bounds;
-        toolGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-                                     UIViewAutoresizingFlexibleHeight;
-        [button insertSubview:toolGlass atIndex:0];
+        UIView *highlight = [[UIView alloc] init];
+        highlight.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.08];
+        highlight.layer.cornerRadius = 31;
+        highlight.layer.cornerCurve = kCACornerCurveContinuous;
+        highlight.userInteractionEnabled = NO;
+        highlight.hidden = YES;
+        [self.view addSubview:highlight];
+        [self.toolHighlights addObject:highlight];
         UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc]
             initWithTarget:self action:@selector(toolLongPressed:)];
         longPress.minimumPressDuration = 0.35;
@@ -849,6 +852,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     for (UILabel *label in self.toolLabels) {
         [label removeFromSuperview];
         label.hidden = NO;
+        label.layer.shadowOpacity = 0; // inside the capsule now
         [self.view addSubview:label];
     }
     for (UIButton *button in self.actionButtons) button.hidden = YES;
@@ -1058,20 +1062,36 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     }
 }
 
+#pragma mark - v5.32 floating capsule geometry
+
+// One floating glass capsule holding all 7 tools (icon over label),
+// selected tool gets a light-gray inner pill. No per-tool rings.
+- (CGRect)tmCapsuleFrame {
+    CGRect b = self.view.bounds;
+    return CGRectMake(16, b.size.height - self.view.safeAreaInsets.bottom - 84,
+                      b.size.width - 32, 72);
+}
+- (CGFloat)tmToolItemWidth {
+    return (self.view.bounds.size.width - 32)
+        / MAX(1, (NSInteger)self.toolButtons.count);
+}
+- (CGFloat)tmToolSlotCenterX:(NSInteger)slot {
+    return 16 + slot * [self tmToolItemWidth] + [self tmToolItemWidth] / 2;
+}
+- (CGFloat)tmToolIconCenterY {
+    return [self tmCapsuleFrame].origin.y + 28;
+}
+
 - (void)toolLongPressed:(UILongPressGestureRecognizer *)recognizer {
     UIButton *button = (UIButton *)recognizer.view;
     CGPoint point = [recognizer locationInView:self.view];
     if (recognizer.state == UIGestureRecognizerStateBegan) {
         self.draggedToolButton = button;
         self.dragStartSlot = [self.toolButtons indexOfObject:button];
-        CGFloat itemW = self.view.bounds.size.width
-            / MAX(1, (NSInteger)self.toolButtons.count);
-        CGFloat rowCenterY = self.view.bounds.size.height
-            - self.view.safeAreaInsets.bottom - 88 + 27;
         // v5.30: correct to the slot center first, so a stale frame can
-        // never leave the button parked away from the tool row.
-        button.center = CGPointMake(self.dragStartSlot * itemW + itemW / 2,
-                                    rowCenterY);
+        // never leave the button parked away from the capsule row.
+        button.center = CGPointMake([self tmToolSlotCenterX:self.dragStartSlot],
+                                    [self tmToolIconCenterY]);
         [self.view bringSubviewToFront:button];
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]
             impactOccurred];
@@ -1079,19 +1099,22 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
             button.transform = CGAffineTransformMakeScale(1.15, 1.15);
         }];
     } else if (recognizer.state == UIGestureRecognizerStateChanged) {
-        CGFloat itemW = self.view.bounds.size.width / MAX(1, (NSInteger)self.toolButtons.count);
-        CGFloat rowCenterY = self.view.bounds.size.height
-            - self.view.safeAreaInsets.bottom - 88 + 27;
-        button.center = CGPointMake(point.x, rowCenterY);
-        NSInteger slot = (NSInteger)floor(point.x / itemW);
+        CGFloat itemW = [self tmToolItemWidth];
+        CGFloat clampedX = MAX(16 + itemW / 2,
+                               MIN(self.view.bounds.size.width - 16 - itemW / 2, point.x));
+        button.center = CGPointMake(clampedX, [self tmToolIconCenterY]);
+        NSInteger slot = (NSInteger)floor((point.x - 16) / itemW);
         slot = MAX(0, MIN((NSInteger)self.toolButtons.count - 1, slot));
         NSUInteger current = [self.toolButtons indexOfObject:button];
         if (slot != (NSInteger)current) {
             UILabel *label = self.toolLabels[current];
+            UIView *highlight = self.toolHighlights[current];
             [self.toolButtons removeObjectAtIndex:current];
             [self.toolLabels removeObjectAtIndex:current];
+            [self.toolHighlights removeObjectAtIndex:current];
             [self.toolButtons insertObject:button atIndex:slot];
             [self.toolLabels insertObject:label atIndex:slot];
+            [self.toolHighlights insertObject:highlight atIndex:slot];
             [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
             [UIView animateWithDuration:0.22 animations:^{
                 [self.view layoutIfNeeded];
@@ -1101,11 +1124,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
                recognizer.state == UIGestureRecognizerStateCancelled) {
         NSInteger slot = [self.toolButtons indexOfObject:button];
         self.draggedToolButton = nil;
-        CGFloat itemW = self.view.bounds.size.width
-            / MAX(1, (NSInteger)self.toolButtons.count);
-        CGFloat rowCenterY = self.view.bounds.size.height
-            - self.view.safeAreaInsets.bottom - 88 + 27;
-        CGPoint slotCenter = CGPointMake(slot * itemW + itemW / 2, rowCenterY);
+        CGPoint slotCenter = CGPointMake([self tmToolSlotCenterX:slot],
+                                         [self tmToolIconCenterY]);
         if (slot == self.dragStartSlot) {
             // No reorder: settle in place, no travel animation.
             button.center = slotCenter;
@@ -1553,33 +1573,43 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.statusPill.frame = CGRectMake((b.size.width - 170) / 2, safe.top + 14, 170, 32);
     self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
 
-    // Circular tools at the very bottom. v5.30 guard: with unreasonable
-    // bounds (early layout, safe area unset) skip the tool row entirely
-    // rather than writing buttons toward the top of the screen.
-    CGFloat rowY = b.size.height - safe.bottom - 88;
-    CGFloat itemW = b.size.width / MAX(1, (NSInteger)self.toolButtons.count);
+    // v5.32 floating capsule with 7 tools inside (icon over label).
+    // v5.30 guard kept: unreasonable bounds skip the row entirely rather
+    // than writing buttons toward the top of the screen.
+    CGRect capsule = [self tmCapsuleFrame];
+    CGFloat rowY = capsule.origin.y;
+    CGFloat itemW = [self tmToolItemWidth];
     BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
+    if (toolRowSane) {
+        self.toolBar.frame = capsule;
+        UIView *capsuleSheen = [self.toolBar.contentView viewWithTag:999];
+        capsuleSheen.frame = CGRectMake(0, 0, capsule.size.width,
+                                        capsule.size.height * 0.55);
+        capsuleSheen.layer.sublayers.firstObject.frame = capsuleSheen.bounds;
+    }
     for (NSUInteger i = 0; toolRowSane && i < self.toolButtons.count; i++) {
-        CGFloat cx = i * itemW + itemW / 2;
+        CGFloat cx = [self tmToolSlotCenterX:(NSInteger)i];
+        CGFloat iconY = [self tmToolIconCenterY];
         if (self.toolButtons[i] != self.draggedToolButton) {
             // Center + bounds, not frame: a press/drag scale transform may
             // be active, and frame writes under a transform distort y.
-            self.toolButtons[i].bounds = CGRectMake(0, 0, 48, 48);
-            self.toolButtons[i].center = CGPointMake(cx, rowY + 27);
+            self.toolButtons[i].bounds = CGRectMake(0, 0, itemW, 48);
+            self.toolButtons[i].center = CGPointMake(cx, iconY);
         } else {
-            // Dragged button: x follows the finger, y is always locked to
-            // the tool row. Use center (transform is scaled while dragging).
+            // Dragged button: x follows the finger inside the capsule,
+            // y locked to the capsule row.
             UIButton *dragged = self.toolButtons[i];
-            dragged.center = CGPointMake(dragged.center.x, rowY + 27);
+            dragged.center = CGPointMake(dragged.center.x, iconY);
+            cx = dragged.center.x;
         }
-        UIView *toolGlass = [self.toolButtons[i] viewWithTag:777];
-        toolGlass.frame = self.toolButtons[i].bounds;
-        [self.toolButtons[i] sendSubviewToBack:toolGlass];
-        self.toolLabels[i].frame = CGRectMake(i * itemW, rowY + 56, itemW, 16);
+        if (i < self.toolHighlights.count) {
+            self.toolHighlights[i].frame = CGRectMake(cx - itemW / 2 + 2,
+                                                      rowY + 5, itemW - 4, 62);
+        }
+        self.toolLabels[i].frame = CGRectMake(cx - itemW / 2, rowY + 46, itemW, 18);
     }
-    // Undo above the rightmost tool
-    CGFloat lastCX = (self.toolButtons.count - 1) * itemW + itemW / 2;
-    self.undoGlass.frame = CGRectMake(lastCX - 24, rowY - 60, 48, 48);
+    // Undo above the capsule's right end
+    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, rowY - 56, 48, 48);
     self.undoPillButton.frame = self.undoGlass.bounds;
 
     // Options panel above the tool row
@@ -1587,7 +1617,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     BOOL isText = (self.tool == TMToolText);
     CGFloat panelW = b.size.width - 16;
     CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
-    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH);
+    self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above capsule
     CGFloat colorX = isText ? 54 : 16;
     self.fontColorLabel.hidden = !isText;
     self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
@@ -1596,25 +1626,3 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
     }
     self.paletteButton.hidden = !hasColor;
-    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
-    // Background row (text only): none / white / black / yellow / library
-    self.bgColorLabel.hidden = !isText;
-    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
-    self.bgNoneButton.hidden = !isText;
-    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
-    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
-        self.bgColorButtons[i].hidden = !isText;
-        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
-    }
-    self.bgPaletteButton.hidden = !isText;
-    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
-    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
-    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
-    self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
-    CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
-    self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
-    self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
-    self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
-
-    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
-    self.las

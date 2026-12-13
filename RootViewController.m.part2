@@ -1,4 +1,25 @@
-tLayoutSize = b.size;
+    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
+    // Background row (text only): none / white / black / yellow / library
+    self.bgColorLabel.hidden = !isText;
+    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;
+        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
+    }
+    self.bgPaletteButton.hidden = !isText;
+    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
+    CGFloat styleY = isText ? 108 : (hasColor ? 60 : 12);
+    self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
+    CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
+    self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
+
+    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
+    self.lastLayoutSize = b.size;
     BOOL atFitZoom = fabs(self.scrollView.zoomScale -
                           self.scrollView.minimumZoomScale) < 0.001;
     if (self.image && b.size.width > 0 &&
@@ -91,19 +112,23 @@ tLayoutSize = b.size;
     for (NSUInteger i = 0; i < self.toolButtons.count; i++) {
         UIButton *button = self.toolButtons[i];
         BOOL selected = (button.tag - 300 == self.tool);
-        // v5.30: refraction layer removed; selected tint back on the
-        // button itself over the glass circle (v5.28 look).
-        button.backgroundColor = selected
-            ? [[UIColor systemBlueColor] colorWithAlphaComponent:0.18]
-            : [UIColor clearColor];
-        button.layer.borderWidth = selected ? 1.5 : 0.5;
-        button.layer.borderColor = selected
-            ? [[UIColor systemBlueColor] colorWithAlphaComponent:0.55].CGColor
-            : [UIColor colorWithWhite:0.0 alpha:0.06].CGColor;
-        button.tintColor = selected ? [UIColor systemBlueColor]
-                                    : [UIColor colorWithWhite:0.08 alpha:1.0];
+        // v5.32: no border/ring at all; selected = gray inner pill only.
+        button.backgroundColor = [UIColor clearColor];
+        button.layer.borderWidth = 0;
+        if (i < self.toolHighlights.count) {
+            self.toolHighlights[i].hidden = !selected;
+        }
         button.tintColor = selected
-            ? [UIColor colorWithWhite:0.05 alpha:1.0] : [UIColor colorWithWhite:0.0 alpha:0.7];
+            ? [UIColor colorWithWhite:0.05 alpha:1.0]
+            : [UIColor colorWithWhite:0.0 alpha:0.75];
+        if (i < self.toolLabels.count) {
+            self.toolLabels[i].font = selected
+                ? [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold]
+                : [UIFont systemFontOfSize:11];
+            self.toolLabels[i].textColor = selected
+                ? [UIColor colorWithWhite:0.05 alpha:1.0]
+                : [UIColor colorWithWhite:0.0 alpha:0.75];
+        }
     }
     BOOL isHighlight = (self.tool == TMToolHighlight);
     BOOL needsSize = (self.tool == TMToolBlur);
@@ -371,8 +396,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         for (NSUInteger i = 0; i < self.toolButtons.count; i++) {
             UIButton *button = self.toolButtons[i];
             UILabel *label = i < self.toolLabels.count ? self.toolLabels[i] : nil;
+            UIView *highlight = i < self.toolHighlights.count ? self.toolHighlights[i] : nil;
             button.alpha = 0;
             label.alpha = 0;
+            highlight.alpha = 0;
             if (!reduce) {
                 // v5.30: alpha + scale only, no vertical travel.
                 button.transform = CGAffineTransformMakeScale(0.98, 0.98);
@@ -382,6 +409,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 button.alpha = 1;
                 button.transform = CGAffineTransformIdentity;
                 label.alpha = 1;
+                highlight.alpha = 1;
             } completion:nil];
         }
     }

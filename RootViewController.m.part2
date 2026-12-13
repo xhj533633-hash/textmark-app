@@ -1,7 +1,35 @@
+    // bounds (early layout / extension form) writing it off-screen.
+    CGRect capsule = [self tmCapsuleFrame];
+    CGFloat rowY = capsule.origin.y;
+    BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
+    if (toolRowSane) {
+        self.toolTabBar.frame = capsule;
+    }
+    // Options panel above the tool row. v5.38: editing an existing
+    // text element adds an 编辑内容 row, so the panel grows.
+    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
     BOOL isText = (self.tool == TMToolText);
+    BOOL editingText = isText && self.selectedIndex >= 0 &&
+        self.selectedIndex < (NSInteger)self.elements.count &&
+        [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText;
     CGFloat panelW = b.size.width - 16;
-    CGFloat panelH = hasColor ? (isText ? 160 : 112) : 60;
+    CGFloat panelH = hasColor ? (isText ? (editingText ? 204 : 160) : 112) : 60;
     self.optionsPanel.frame = CGRectMake(8, rowY - panelH - 12, panelW, panelH); // above tab bar
+    self.editContentButton.hidden = !editingText;
+    self.editContentButton.frame = CGRectMake(16, 152, panelW - 32, 40);
+
+    // Undo above the tab bar's right end; v5.38: while the options
+    // panel is open both circles sit above the panel (8pt gap) so
+    // they never overlap it, whatever the panel height.
+    CGFloat actionY = self.optionsOpen
+        ? (rowY - panelH - 12) - 8 - 48
+        : rowY - 56;
+    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, actionY, 48, 48);
+    self.undoPillButton.frame = self.undoGlass.bounds;
+    // v5.37: delete left of undo, undo position unchanged.
+    self.deleteGlass.frame = CGRectMake(b.size.width - 16 - 48 - 8 - 48,
+                                        actionY, 48, 48);
+    self.deleteButton.frame = self.deleteGlass.bounds;
     CGFloat colorX = isText ? 54 : 16;
     self.fontColorLabel.hidden = !isText;
     self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
@@ -114,8 +142,20 @@
     [self syncDeleteVisibility];
     [self refreshToolUI];
     if (self.optionsOpen) {
+        // Panel height may change with the tool; glide undo/delete
+        // to stay clear of it instead of snapping.
+        CGRect undoFrom = self.undoGlass.frame;
+        CGRect deleteFrom = self.deleteGlass.frame;
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
+        CGRect undoTo = self.undoGlass.frame;
+        CGRect deleteTo = self.deleteGlass.frame;
+        self.undoGlass.frame = undoFrom;
+        self.deleteGlass.frame = deleteFrom;
+        [self tmSmoothAnimate:0.25 delay:0 animations:^{
+            self.undoGlass.frame = undoTo;
+            self.deleteGlass.frame = deleteTo;
+        } completion:nil];
     }
     if (self.paletteOpen) [self togglePalette];
     if (self.tool == TMToolBlur) [self prepareBlurImages];
@@ -1244,7 +1284,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         handler:^(UIAlertAction *action) {
             [weakSelf pushUndo];
             [weakSelf.elements removeObjectAtIndex:index];
+            weakSelf.selectedIndex = -1;
+            if (weakSelf.optionsOpen) [weakSelf hideOptionsPanel];
             [weakSelf.overlay setNeedsDisplay];
+            [weakSelf syncDeleteVisibility];
         }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault

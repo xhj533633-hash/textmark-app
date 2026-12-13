@@ -183,6 +183,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, assign) BOOL didStaggerTools; // v5.25 first-load reveal only
 @property (nonatomic, assign) BOOL undoShown;       // v5.25 undo pop state
 @property (nonatomic, strong) UIButton *confirmButton;
+@property (nonatomic, strong) UIButton *editContentButton; // v5.38
 @property (nonatomic, strong) NSDictionary *editingMarkStyle;
 @property (nonatomic, strong) UISegmentedControl *textBGControl;
 @property (nonatomic, assign) NSInteger textBGIndex;
@@ -928,6 +929,22 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self.confirmButton addTarget:self action:@selector(confirmOptions)
                  forControlEvents:UIControlEventTouchUpInside];
     [self.optionsPanel.contentView addSubview:self.confirmButton];
+    // v5.38: shown only while editing an existing text element;
+    // opens the original text-input alert from inside the panel.
+    self.editContentButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.editContentButton setTitle:@"编辑内容" forState:UIControlStateNormal];
+    self.editContentButton.titleLabel.font =
+        [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [self.editContentButton setTitleColor:[UIColor colorWithWhite:0.08 alpha:1.0]
+                                 forState:UIControlStateNormal];
+    self.editContentButton.backgroundColor =
+        [UIColor colorWithWhite:0.0 alpha:0.06];
+    self.editContentButton.layer.cornerRadius = 20;
+    self.editContentButton.layer.cornerCurve = kCACornerCurveContinuous;
+    self.editContentButton.hidden = YES;
+    [self.editContentButton addTarget:self action:@selector(editContentTapped)
+                     forControlEvents:UIControlEventTouchUpInside];
+    [self.optionsPanel.contentView addSubview:self.editContentButton];
     self.textBGRGBA = [[NSUserDefaults standardUserDefaults] arrayForKey:@"tm_text_bg_rgba"];
     self.fontColorLabel = [[UILabel alloc] init];
     self.fontColorLabel.text = @"字色";
@@ -1243,20 +1260,35 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         sub.alpha = 1;
         sub.transform = CGAffineTransformIdentity;
     }
+    // v5.38: undo/delete lift above the panel (layout computes the
+    // lifted frames from optionsOpen + panel height). Capture the
+    // current frames, lay out to final, restore, then animate the
+    // circles up in step with the panel fade so they never overlap.
+    CGRect undoFrom = self.undoGlass.frame;
+    CGRect deleteFrom = self.deleteGlass.frame;
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
+    CGRect undoTo = self.undoGlass.frame;
+    CGRect deleteTo = self.deleteGlass.frame;
+    self.undoGlass.frame = undoFrom;
+    self.deleteGlass.frame = deleteFrom;
     self.optionsPanel.hidden = NO;
-    // v5.37: panel must not cover undo/delete circles.
     [self.view bringSubviewToFront:self.undoGlass];
     [self.view bringSubviewToFront:self.deleteGlass];
     [self.overlay setNeedsDisplay];
-    if (!wasHidden) { // already open (tool switch): stay put, no animation
+    if (!wasHidden) { // already open (tool switch): glide circles only
         self.optionsPanel.alpha = 1;
+        [self tmSmoothAnimate:0.25 delay:0 animations:^{
+            self.undoGlass.frame = undoTo;
+            self.deleteGlass.frame = deleteTo;
+        } completion:nil];
         return;
     }
     self.optionsPanel.alpha = 0;
     [self tmSmoothAnimate:0.25 delay:0 animations:^{
         self.optionsPanel.alpha = 1;
+        self.undoGlass.frame = undoTo;
+        self.deleteGlass.frame = deleteTo;
     } completion:nil];
 }
 
@@ -1270,8 +1302,27 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         sub.alpha = 1;
         sub.transform = CGAffineTransformIdentity;
     }
+    // v5.38: circles glide back down to their base spots as the
+    // panel fades (same capture/layout/restore trick as show).
+    CGRect undoFrom = self.undoGlass.frame;
+    CGRect deleteFrom = self.deleteGlass.frame;
+    // Selection may already be cleared (confirm/delete), which would
+    // shrink a text-edit panel mid-fade; keep its frame/rows frozen
+    // until hidden. Next show lays out fresh.
+    CGRect panelFrom = self.optionsPanel.frame;
+    BOOL editBtnHidden = self.editContentButton.hidden;
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    CGRect undoTo = self.undoGlass.frame;
+    CGRect deleteTo = self.deleteGlass.frame;
+    self.undoGlass.frame = undoFrom;
+    self.deleteGlass.frame = deleteFrom;
+    self.optionsPanel.frame = panelFrom;
+    self.editContentButton.hidden = editBtnHidden;
     [self tmSmoothAnimate:0.2 delay:0 animations:^{
         self.optionsPanel.alpha = 0;
+        self.undoGlass.frame = undoTo;
+        self.deleteGlass.frame = deleteTo;
     } completion:^{
         if (!self.optionsOpen) { // guard: a reopen wins over this hide
             self.optionsPanel.hidden = YES;
@@ -1340,6 +1391,14 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     picker.supportsAlpha = NO;
     picker.delegate = self;
     [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)editContentTapped {
+    if (self.selectedIndex < 0 ||
+        self.selectedIndex >= (NSInteger)self.elements.count) return;
+    if ([self.elements[self.selectedIndex][@"type"] integerValue] != TMToolText) return;
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    [self editTextElementAtIndex:self.selectedIndex];
 }
 
 - (void)confirmOptions {
@@ -1436,14 +1495,10 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 - (void)canvasDoubleTapped:(UITapGestureRecognizer *)recognizer {
     if (!self.image) return;
     CGPoint point = [recognizer locationInView:self.overlay];
-    NSInteger idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolText)]];
-    if (idx >= 0) {
-        self.selectedIndex = idx;
-        [self syncDeleteVisibility];
-        [self editTextElementAtIndex:idx];
-        return;
-    }
-    idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolNumber)]];
+    // v5.38: double-tap text opens the text options panel (font
+    // color / bg color / size slider, live on the element) with an
+    // in-panel 编辑内容 entry; handled by openEditPanelAtPoint:.
+    NSInteger idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolNumber)]];
     if (idx >= 0) {
         [self pushUndo];
         [self.elements removeObjectAtIndex:idx];
@@ -1457,7 +1512,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         [self syncDeleteVisibility];
         return;
     }
-    // v5.37: rect/arrow/blur/spotlight/highlight double-tap -> panel.
+    // v5.38: text/rect/arrow/blur/spotlight/highlight double-tap -> panel.
     [self openEditPanelAtPoint:point];
 }
 
@@ -1658,20 +1713,3 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
 
     // v5.36: system tab bar at the bottom; guard against unreasonable
-    // bounds (early layout / extension form) writing it off-screen.
-    CGRect capsule = [self tmCapsuleFrame];
-    CGFloat rowY = capsule.origin.y;
-    BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
-    if (toolRowSane) {
-        self.toolTabBar.frame = capsule;
-    }
-    // Undo above the tab bar's right end
-    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, rowY - 56, 48, 48);
-    self.undoPillButton.frame = self.undoGlass.bounds;
-    // v5.37: delete left of undo, undo position unchanged.
-    self.deleteGlass.frame = CGRectMake(b.size.width - 16 - 48 - 8 - 48,
-                                        rowY - 56, 48, 48);
-    self.deleteButton.frame = self.deleteGlass.bounds;
-
-    // Options panel above the tool row
-    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);

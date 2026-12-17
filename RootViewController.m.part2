@@ -1,6 +1,3 @@
-    self.bgNoneButton.hidden = !isText;
-    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
-    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
         self.bgColorButtons[i].hidden = !isText;
         self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
     }
@@ -72,7 +69,7 @@
     CGSize boundsSize = self.scrollView.bounds.size;
     CGSize contentSize = self.scrollView.contentSize;
     CGFloat topVisible = self.view.safeAreaInsets.top + 4;
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 158; // two-row capsule top - 24
+    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
     if (bottomVisible < 100) bottomVisible = boundsSize.height - 84;
     CGFloat availH = MAX(100.0, bottomVisible - topVisible);
     CGFloat insetX = MAX(0, (boundsSize.width - contentSize.width) / 2);
@@ -92,7 +89,7 @@
 
 - (CGFloat)visibleHeight {
     CGFloat topVisible = self.view.safeAreaInsets.top + 4;
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 158; // two-row capsule top - 24
+    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
     if (bottomVisible < 100) bottomVisible = self.view.bounds.size.height - 84;
     return MAX(100.0, bottomVisible - topVisible);
 }
@@ -1974,7 +1971,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         CGRectMake((b.size.width - 72) / 2, topY, 72, 48);
     self.cropDoneButton.frame =
         CGRectMake(b.size.width - 16 - 72, topY, 72, 48);
-    CGRect capsule = [self tmRatioCapsuleFrame];
+    CGRect capsule = [self tmCapsuleFrame];
     self.cropRatioGlass.frame = capsule;
     UIView *sheen = [self.cropRatioGlass.contentView viewWithTag:999];
     sheen.frame = CGRectMake(0, 0, capsule.size.width,

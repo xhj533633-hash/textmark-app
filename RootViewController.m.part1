@@ -228,7 +228,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, strong) UIButton *mainButton;
 @property (nonatomic, strong) UIView *paletteView;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *toolLabels;
-// Tool capsule variant A (8 items incl. crop action, no scrolling).
+// Tool capsule variant B (8 items incl. crop action, no scrolling).
 // Crop is an action, not a TMTool, so the 7 drawing tools and
 // their logic stay untouched.
 @property (nonatomic, strong) UIVisualEffectView *barGlass;
@@ -967,11 +967,11 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         self.toolLabels = orderedLabels;
     }
     self.contextPill.hidden = YES;
-    // Variant A: two-row glass capsule (inset 16, height 124,
-    // radius 36). 8 items in 4 columns x 2 rows (7 tools in saved
-    // order + crop at the second row's far right), no scrolling.
-    // Crop (tag 307) is an action: tapping it enters crop mode
-    // without changing the tool.
+    // Variant B: one-row glass capsule, same footprint as v5.54
+    // (inset 16, height 62, radius 31) but all 8 items visible at
+    // capsuleWidth/8 each, no scrolling. Crop (tag 307) is an
+    // action: tapping it enters crop mode without changing the
+    // tool.
     for (UIButton *button in self.toolButtons) {
         [button removeFromSuperview];
         button.hidden = YES;
@@ -980,7 +980,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         [label removeFromSuperview];
         label.hidden = YES;
     }
-    self.barGlass = TMMakeGlassView(36);
+    self.barGlass = TMMakeGlassView(31);
     [self.view addSubview:self.barGlass];
     self.barContent = [[UIView alloc] init];
     self.barContent.backgroundColor = [UIColor clearColor];
@@ -1009,7 +1009,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         UIImage *icon = nil;
         if (isCrop) {
             UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
-                configurationWithPointSize:17 weight:UIImageSymbolWeightRegular];
+                configurationWithPointSize:15 weight:UIImageSymbolWeightRegular];
             icon = [UIImage systemImageNamed:@"crop" withConfiguration:cfg];
         } else if (toolID >= 0 && toolID < (NSInteger)self.toolImages.count) {
             icon = self.toolImages[toolID];
@@ -1018,7 +1018,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         config.title = isCrop ? @"裁切" : barTitles[toolID];
         config.imagePlacement = NSDirectionalRectEdgeTop;
         config.imagePadding = 2;
-        config.contentInsets = NSDirectionalEdgeInsetsMake(7, 2, 5, 2);
+        config.contentInsets = NSDirectionalEdgeInsetsMake(7, 0, 5, 0);
+        config.titleLineBreakMode = NSLineBreakByClipping;
+        config.preferredSymbolConfigurationForImage =
+            [UIImageSymbolConfiguration
+                configurationWithPointSize:15
+                                   weight:UIImageSymbolWeightRegular];
         config.baseForegroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
         config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
             NSMutableDictionary *m = [attrs mutableCopy];
@@ -1455,22 +1460,13 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self syncDeleteVisibility];
 }
 
-#pragma mark - Tool capsule variant A (two rows)
+#pragma mark - Tool capsule variant B (one row, shrunk)
 
-// Two-row glass capsule: inset 16, height 124 (2 rows x 62),
-// radius 36, bottom gap 10 above the safe area. rowY (capsule
+// Glass capsule footprint unchanged: inset 16, height 62,
+// radius 31, bottom gap 10 above the safe area. rowY (capsule
 // top) drives the options panel and undo/delete circles, same
-// semantics as before, so they move up automatically.
+// semantics as before.
 - (CGRect)tmCapsuleFrame {
-    CGRect b = self.view.bounds;
-    CGFloat safeBottom = self.view.safeAreaInsets.bottom;
-    CGFloat height = 124;
-    return CGRectMake(16, b.size.height - safeBottom - 10 - height,
-                      MAX(0, b.size.width - 32), height);
-}
-// Crop-mode ratio capsule stays a single row (height 62, same
-// bottom gap) even though the tool capsule is two rows.
-- (CGRect)tmRatioCapsuleFrame {
     CGRect b = self.view.bounds;
     CGFloat safeBottom = self.view.safeAreaInsets.bottom;
     CGFloat height = 62;
@@ -1478,8 +1474,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
                       MAX(0, b.size.width - 32), height);
 }
 - (CGFloat)tmToolItemWidth {
-    // 4 columns; icon/label size unchanged from v5.54.
-    return [self tmCapsuleFrame].size.width / 4.0;
+    // All 8 items in one row, slightly shrunk: capsule width / 8.
+    return [self tmCapsuleFrame].size.width / 8.0;
 }
 
 - (NSInteger)tmSelectedSlot {
@@ -1501,10 +1497,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.barContent.frame = self.barGlass.bounds;
     CGFloat itemW = [self tmToolItemWidth];
     for (NSUInteger i = 0; i < self.barButtons.count; i++) {
-        NSInteger col = (NSInteger)i % 4;
-        NSInteger row = (NSInteger)i / 4;
-        self.barButtons[i].frame = CGRectMake(itemW * col, row * 62,
-                                              itemW, 62);
+        self.barButtons[i].frame = CGRectMake(itemW * i, 0, itemW,
+                                              capsule.size.height);
     }
     [self tmSyncToolBarSelectionAnimated:NO scrollToVisible:NO];
 }
@@ -1519,7 +1513,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     CGFloat itemW = [self tmToolItemWidth];
     if (itemW <= 0) return;
     NSInteger slot = [self tmSelectedSlot];
-    CGRect lensFrame = CGRectMake(itemW * (slot % 4) + 4, (slot / 4) * 62 + 6, itemW - 8, 50);
+    CGRect lensFrame = CGRectMake(itemW * slot + 4, 6, itemW - 8, 50);
     if (animated && ![self tmReduceMotion] &&
         !CGRectIsEmpty(self.barLens.frame) &&
         !CGRectEqualToRect(self.barLens.frame, lensFrame)) {
@@ -1566,10 +1560,8 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     if (recognizer.state != UIGestureRecognizerStateEnded) return;
     CGFloat itemW = [self tmToolItemWidth];
     if (itemW <= 0) return;
-    CGPoint loc = [recognizer locationInView:self.barContent];
-    NSInteger col = MAX(0, MIN(3, (NSInteger)floor(loc.x / itemW)));
-    NSInteger row = MAX(0, MIN(1, (NSInteger)floor(loc.y / 62.0)));
-    NSInteger slot = row * 4 + col;
+    NSInteger slot = (NSInteger)floor(
+        [recognizer locationInView:self.barContent].x / itemW);
     slot = MAX(0, MIN((NSInteger)self.barButtons.count - 1, slot));
     UIButton *button = self.barButtons[slot];
     if (button.tag == 307) { // crop: no options panel, just enter
@@ -2360,3 +2352,6 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     // Background row (text only): none / white / black / yellow / library
     self.bgColorLabel.hidden = !isText;
     self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {

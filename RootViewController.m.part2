@@ -1,76 +1,3 @@
-                            CGSizeMake(w, MIN(h, 420));
-                        return vc;
-                    }
-                     actionProvider:^UIMenu *(
-                         NSArray<UIMenuElement *> *suggested) {
-                        UIAction *edit = [UIAction
-                            actionWithTitle:@"编辑"
-                                      image:[UIImage
-                                          systemImageNamed:@"slider.horizontal.3"]
-                                 identifier:nil
-                                    handler:^(__kindof UIAction *a) {
-                                        [weakSelf
-                                            openEditPanelAtPoint:location];
-                                    }];
-                        UIAction *del = [UIAction
-                            actionWithTitle:@"删除"
-                                      image:[UIImage
-                                          systemImageNamed:@"trash"]
-                                 identifier:nil
-                                    handler:^(__kindof UIAction *a) {
-                                        // Select directly (no panel
-                                        // presentation race), one
-                                        // undo step via delete.
-                                        if (idx >= 0) {
-                                            weakSelf.selectedIndex = idx;
-                                            weakSelf.editingMarkStyle = nil;
-                                        } else {
-                                            weakSelf.selectedIndex = -1;
-                                            weakSelf.editingMarkStyle =
-                                                markStyle;
-                                        }
-                                        [weakSelf deleteSelectedMark];
-                                    }];
-                        del.attributes =
-                            UIMenuElementAttributesDestructive;
-                        return [UIMenu menuWithTitle:@""
-                                            children:@[edit, del]];
-                    }];
-}
-
-- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction
-    willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)config
-                           animator:(id<UIContextMenuInteractionAnimating>)animator {
-    self.suppressTouchEnd = YES;
-    self.previewElement = nil;
-    self.movingIndex = -1;
-    // Undo any touch-begin side effects of the long press itself
-    // (highlight stroke applied on touch-down, undo snapshot):
-    // the menu must not leave a mark behind.
-    if (self.strokeMarksSnapshot) {
-        self.marks = [self.strokeMarksSnapshot mutableCopy];
-        self.strokeMarksSnapshot = nil;
-        self.strokeChanged = NO;
-    }
-    while ((NSInteger)self.undoStack.count >
-           self.undoCountAtTouchBegin &&
-           self.undoStack.count > 0) {
-        [self.undoStack removeLastObject];
-    }
-    [self endDragPreview];
-    [self.overlay setNeedsDisplay];
-    [self syncUndoVisibility];
-}
-
-#pragma mark - Tool UI state
-
-- (void)toolTapped:(UIButton *)sender {
-    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
-    [self.editContentField resignFirstResponder];
-    self.tool = (TMTool)(sender.tag - 300);
-    self.selectedIndex = -1;
-    // Display-only clamp; toolScales keeps the real (possibly >2.6) scale.
-    self.sizeSlider.value = MIN(self.sizeSlider.maximumValue, [self currentScale]);
     self.alphaSlider.value = (self.tool == TMToolSpotlight) ? self.spotlightAlpha : self.highlightAlpha;
     NSArray<NSNumber *> *rgba = self.toolColors[@(self.tool)];
     self.currentColor = rgba ? TMColorFromRGBA(rgba)
@@ -192,7 +119,7 @@
     }
     self.highlightAlpha = self.alphaSlider.value;
     [self saveSpecs];
-    if (self.editingMarkStyle) {
+    if (self.editingMarkStyle && self.tool == TMToolHighlight) {
         NSMutableDictionary *style = [self.editingMarkStyle mutableCopy];
         style[@"alpha"] = @(self.highlightAlpha);
         [self applyToEditingMarks:style];
@@ -233,7 +160,7 @@
         [self modeChanged];
     }
     [self applyColorToSelected];
-    if (self.editingMarkStyle) {
+    if (self.editingMarkStyle && self.tool == TMToolHighlight) {
         NSMutableDictionary *style = [self.editingMarkStyle mutableCopy];
         style[@"rgba"] = TMColorToRGBA(self.currentColor);
         [self applyToEditingMarks:style];
@@ -253,15 +180,22 @@
     }
 }
 
+- (void)tmPersistSpecsSoon {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self
+        selector:@selector(saveSpecs) object:nil];
+    [self performSelector:@selector(saveSpecs) withObject:nil
+               afterDelay:0.35];
+}
+
 // v5.58: UIColorWell value changes (system picker popover).
 - (void)paletteWellChanged:(UIColorWell *)well {
     if (!well.selectedColor) return;
     self.currentColor = well.selectedColor;
     self.toolColors[@(self.tool)] = TMColorToRGBA(self.currentColor);
-    [self saveSpecs];
+    [self tmPersistSpecsSoon];
     [self syncColorDots];
     [self applyColorToSelected];
-    if (self.editingMarkStyle) {
+    if (self.editingMarkStyle && self.tool == TMToolHighlight) {
         NSMutableDictionary *style = [self.editingMarkStyle mutableCopy];
         style[@"rgba"] = TMColorToRGBA(self.currentColor);
         [self applyToEditingMarks:style];
@@ -347,12 +281,25 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.scrollView.contentSize = pixelSize;
 
     if (self.cropActive) [self exitCropMode];
+    if (self.optionsOpen) [self hideOptionsPanel];
+    self.imageGeneration++;
+    self.ocrRunning = NO;
     [self.marks removeAllObjects];
     [self.elements removeAllObjects];
     [self.undoStack removeAllObjects];
     [self.blurCache removeAllObjects];
+    [self.textOutlineCache removeAllObjects];
+    [self.previewOutlineCache removeAllObjects];
     self.chars = @[];
     self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
+    self.movingIndex = -1;
+    self.previewElement = nil;
+    self.strokeMarksSnapshot = nil;
+    self.strokeSnapshotActive = NO;
+    self.touchUndoSnapshot = nil;
+    self.touchBeginElements = nil;
+    self.suppressTouchEnd = NO;
     self.cacheDirty = YES;
     self.lastDragBounds = CGRectNull;
     self.sceneCache = nil;
@@ -364,6 +311,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
     [self syncUndoVisibility]; // stack was cleared above
+    [self syncDeleteVisibility];
 
     // v5.36: system tab bar needs no entrance stagger (and glass
     // alpha must not be animated).
@@ -371,6 +319,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
     self.statusLabel.text = @"识别文字中…";
     [self runOCR];
+    if (self.tool == TMToolBlur) [self prepareBlurImages];
 }
 
 - (void)fitToScreen {
@@ -385,6 +334,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 #pragma mark - OCR
 
 - (void)runOCR {
+    if (self.ocrRunning) return;
+    self.ocrRunning = YES;
+    NSInteger generation = self.imageGeneration;
+    UIImage *source = self.image;
     CGImageRef cgImage = self.image.CGImage;
     if (!cgImage) { self.statusLabel.text = @"图片无法识别"; return; }
     CGSize pixelSize = CGSizeMake(CGImageGetWidth(cgImage), CGImageGetHeight(cgImage));
@@ -416,6 +369,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 lineIndex++;
             }
             dispatch_async(dispatch_get_main_queue(), ^{
+                self.ocrRunning = NO;
+                if (generation != self.imageGeneration ||
+                    source != self.image) return;
                 self.chars = chars;
                 self.statusLabel.text = chars.count
                     ? [NSString stringWithFormat:@"已识别 %lu 处文字", (unsigned long)chars.count]
@@ -434,7 +390,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         [handler performRequests:@[request] error:&error];
         if (error) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.statusLabel.text = @"识别失败，可用其他工具";
+                self.ocrRunning = NO;
+                if (generation == self.imageGeneration)
+                    self.statusLabel.text = @"识别失败，可用其他工具";
             });
         }
     });
@@ -445,6 +403,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 - (void)prepareBlurImages {
     if (!self.image || self.blurCache.count == 3) return;
     UIImage *source = self.image;
+    NSInteger generation = self.imageGeneration;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         CIImage *ci = [CIImage imageWithCGImage:source.CGImage];
         CIContext *context = [CIContext contextWithOptions:nil];
@@ -462,7 +421,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                                                  orientation:UIImageOrientationUp];
                 CGImageRelease(cg);
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    if (generation != self.imageGeneration ||
+                        source != self.image) return;
                     self.blurCache[@(i)] = blurred;
+                    self.cacheDirty = YES;
                     [self.overlay setNeedsDisplay];
                 });
             }
@@ -471,6 +433,52 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 }
 
 #pragma mark - Undo
+
+- (BOOL)tmHasBlurElements {
+    for (NSDictionary *el in self.elements)
+        if ([el[@"type"] integerValue] == TMToolBlur) return YES;
+    return NO;
+}
+
+- (void)tmRemoveTouchUndo {
+    if (self.touchUndoSnapshot) {
+        [self.undoStack removeObject:self.touchUndoSnapshot];
+        self.touchUndoSnapshot = nil;
+        [self syncUndoVisibility];
+    }
+}
+
+// Roll back everything the current touch-begin did (context menu /
+// touch cancel): highlight stroke, element geometry drift,
+// selection, and its undo snapshot. Stale snapshots from earlier
+// touches are never applied (strokeSnapshotActive gate).
+- (void)tmRollbackTouchBegin {
+    if (self.strokeSnapshotActive && self.strokeMarksSnapshot) {
+        self.marks = [self.strokeMarksSnapshot mutableCopy];
+    }
+    self.strokeSnapshotActive = NO;
+    self.strokeMarksSnapshot = nil;
+    self.strokeChanged = NO;
+    if (self.touchBeginElements) {
+        NSMutableArray *restored = [NSMutableArray array];
+        for (NSDictionary *el in self.touchBeginElements)
+            [restored addObject:[el mutableCopy]];
+        self.elements = restored;
+        self.touchBeginElements = nil;
+    }
+    self.selectedIndex = self.touchBeginSelectedIndex;
+    self.editingMarkStyle = self.touchBeginEditingStyle;
+    [self tmRemoveTouchUndo];
+    self.previewElement = nil;
+    self.movingIndex = -1;
+    self.dragMode = 0;
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    [self endDragPreview];
+    [self.overlay setNeedsDisplay];
+    [self syncUndoVisibility];
+    [self syncDeleteVisibility];
+}
 
 - (void)pushUndo {
     NSMutableArray *elementsCopy = [NSMutableArray array];
@@ -483,6 +491,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         @"chars": self.chars ?: @[],
     } mutableCopy];
     if (self.image) snapshot[@"image"] = self.image;
+    self.touchUndoSnapshot = snapshot;
     [self.undoStack addObject:snapshot];
     if (self.undoStack.count > 60) [self.undoStack removeObjectAtIndex:0];
     [self syncUndoVisibility];
@@ -492,6 +501,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     NSDictionary *snapshot = self.undoStack.lastObject;
     if (!snapshot) return;
     [self.undoStack removeLastObject];
+    self.imageGeneration++;
+    self.strokeMarksSnapshot = nil;
+    self.strokeSnapshotActive = NO;
+    self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
+    self.movingIndex = -1;
+    self.previewElement = nil;
     self.cacheDirty = YES;
     self.lastDragBounds = CGRectNull;
     self.marks = [snapshot[@"marks"] mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -525,7 +541,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         self.needsFit = YES;
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
-        if (self.tool == TMToolBlur) [self prepareBlurImages];
+        if ([self tmHasBlurElements] || self.tool == TMToolBlur)
+            [self prepareBlurImages];
     }
     if (self.selectedIndex >= (NSInteger)self.elements.count) self.selectedIndex = -1;
     [self.overlay setNeedsDisplay];
@@ -542,6 +559,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     [self.elements removeAllObjects];
     self.selectedIndex = -1;
     self.editingMarkStyle = nil;
+    self.strokeMarksSnapshot = nil;
+    self.strokeSnapshotActive = NO;
     [self.overlay setNeedsDisplay];
     [self syncDeleteVisibility];
 }
@@ -666,7 +685,16 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 }
 
 - (void)overlayTouchesBegan:(CGPoint)point {
+    self.suppressTouchEnd = NO;
+    self.touchUndoSnapshot = nil;
+    self.strokeSnapshotActive = NO;
     self.undoCountAtTouchBegin = (NSInteger)self.undoStack.count;
+    self.touchBeginSelectedIndex = self.selectedIndex;
+    self.touchBeginEditingStyle = self.editingMarkStyle;
+    NSMutableArray *snapshot = [NSMutableArray array];
+    for (NSDictionary *el in self.elements)
+        [snapshot addObject:[el mutableCopy]];
+    self.touchBeginElements = snapshot;
     if (!self.image) return;
     if (self.paletteOpen) {
         [self togglePalette];
@@ -729,9 +757,15 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
     switch (self.tool) {
         case TMToolHighlight:
+            if (self.chars.count == 0) {
+                self.statusLabel.text = self.ocrRunning
+                    ? @"文字识别中，稍等再画" : @"未识别到文字，正在重试";
+                if (!self.ocrRunning) [self runOCR];
+            }
             self.strokeChanged = NO;
             self.paragraphMode = NO;
             self.strokeMarksSnapshot = [self.marks copy];
+            self.strokeSnapshotActive = YES;
             self.strokeStartChar = [self nearestCharAtPoint:point];
             [self pushUndo];
             [self applyStrokeAtPoint:point];
@@ -739,6 +773,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         case TMToolRect:
         case TMToolBlur:
         case TMToolSpotlight: {
+            if (self.tool == TMToolBlur && self.blurCache.count < 3)
+                [self prepareBlurImages];
             NSInteger idx = [self elementIndexAtPoint:point ofTypes:@[@(self.tool)]];
             if (idx >= 0) {
                 self.movingIndex = idx;
@@ -948,7 +984,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.lastPoint = point;
 }
 
+- (void)overlayTouchesCancelled {
+    self.suppressTouchEnd = NO;
+    [self tmRollbackTouchBegin];
+}
+
 - (void)overlayTouchesEnded:(CGPoint)point {
+    self.touchBeginElements = nil;
     if (!self.image) return;
     if (self.suppressTouchEnd) {
         self.suppressTouchEnd = NO;
@@ -963,13 +1005,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.lastDragBounds = CGRectNull;
     switch (self.tool) {
         case TMToolHighlight:
-            if (!self.strokeChanged) [self.undoStack removeLastObject];
+            if (!self.strokeChanged) [self tmRemoveTouchUndo];
             break;
         case TMToolRect:
         case TMToolBlur:
         case TMToolSpotlight:
             if (self.movingIndex >= 0) {
-                if (!self.movedFar) [self.undoStack removeLastObject];
+                if (!self.movedFar) [self tmRemoveTouchUndo];
             } else if (self.previewElement) {
                 CGRect r = [self.previewElement[@"rect"] CGRectValue];
                 CGFloat minSize = [self hitThreshold] * 0.8;
@@ -984,7 +1026,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             break;
         case TMToolArrow:
             if (self.movingIndex >= 0) {
-                if (!self.movedFar) [self.undoStack removeLastObject];
+                if (!self.movedFar) [self tmRemoveTouchUndo];
             } else if (self.previewElement) {
                 CGPoint from = [self.previewElement[@"from"] CGPointValue];
                 CGPoint to = [self.previewElement[@"to"] CGPointValue];
@@ -1000,7 +1042,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         case TMToolText:
             if (self.movingIndex >= 0) {
                 if (!self.movedFar) {
-                    [self.undoStack removeLastObject];
+                    [self tmRemoveTouchUndo];
                 } else if (self.dragMode == 4) {
                     [self saveSpecs]; // persist the dragged text size
                     [self syncSliderToSelected];
@@ -1015,7 +1057,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             break;
         case TMToolNumber:
             if (self.movingIndex >= 0) {
-                if (!self.movedFar) [self.undoStack removeLastObject];
+                if (!self.movedFar) [self tmRemoveTouchUndo];
             } else if (!self.movedFar) {
                 [self pushUndo];
                 NSInteger next = 1;
@@ -1038,7 +1080,11 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
     self.movingIndex = -1;
     self.dragMode = 0;
+    self.strokeSnapshotActive = NO;
+    self.strokeMarksSnapshot = nil;
+    self.touchUndoSnapshot = nil;
     [self syncDeleteVisibility];
+    [self syncUndoVisibility];
 }
 
 - (void)syncSliderToSelected {
@@ -1612,6 +1658,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         while (j < sorted.count) {
             NSUInteger cur = sorted[j].unsignedIntegerValue;
             NSDictionary *s2 = self.marks[sorted[j]];
+            if (cur >= self.chars.count) break;
             if (![s2[@"mode"] isEqual:style[@"mode"]] ||
                 ![s2[@"rgba"] isEqual:style[@"rgba"]] ||
                 ![s2[@"alpha"] isEqual:style[@"alpha"]]) break;
@@ -1857,7 +1904,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                     forControlEvents:UIControlEventValueChanged];
     UIBarButtonItem *ratioItem = [[UIBarButtonItem alloc]
         initWithCustomView:self.cropRatioControl];
-    self.cropBottomToolbar.items = @[ratioItem];
+    UIBarButtonItem *flexL = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                             target:nil action:nil];
+    UIBarButtonItem *flexR = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                             target:nil action:nil];
+    self.cropBottomToolbar.items = @[flexL, ratioItem, flexR];
     [self.cropView addSubview:self.cropBottomToolbar];
 
     self.cropRectNorm = CGRectMake(0, 0, 1, 1);
@@ -1961,46 +2014,64 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.cropDragMode = 0;
     self.cropActive = YES;
     self.cropView.hidden = NO;
+    self.cropView.userInteractionEnabled = YES;
+    self.cropView.alpha = 1;
     [self.view bringSubviewToFront:self.cropView];
+    [self setNeedsStatusBarAppearanceUpdate];
     [self syncCropRatioUI];
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
-    // Photos-style spring in.
+    // Photos-style spring in: image+frame together (toolbars are
+    // native glass -- never animate their alpha/scale).
     if (![self tmReduceMotion]) {
-        self.cropView.alpha = 0;
+        self.cropImageView.alpha = 0;
+        self.cropOverlay.alpha = 0;
         self.cropImageView.transform =
+            CGAffineTransformMakeScale(0.96, 0.96);
+        self.cropOverlay.transform =
             CGAffineTransformMakeScale(0.96, 0.96);
         [UIView animateWithDuration:0.45 delay:0
              usingSpringWithDamping:0.85 initialSpringVelocity:0
                             options:UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            self.cropView.alpha = 1;
+            self.cropImageView.alpha = 1;
+            self.cropOverlay.alpha = 1;
             self.cropImageView.transform = CGAffineTransformIdentity;
+            self.cropOverlay.transform = CGAffineTransformIdentity;
         } completion:nil];
     }
 }
 
 - (void)exitCropMode {
+    [self tmStopCropAnim:NO];
     self.cropActive = NO;
     self.cropDragMode = 0;
-    if ([self tmReduceMotion]) {
-        self.cropView.hidden = YES;
-        self.cropImageView.image = nil; // free the preview bitmap
-        return;
-    }
-    [UIView animateWithDuration:0.3 delay:0
-         usingSpringWithDamping:0.9 initialSpringVelocity:0
-                        options:UIViewAnimationOptionAllowUserInteraction |
-                                UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
-        self.cropView.alpha = 0;
-    } completion:^(BOOL finished) {
-        if (!self.cropActive) {
-            self.cropView.hidden = YES;
-            self.cropView.alpha = 1;
-            self.cropImageView.image = nil;
-        }
-    }];
+    // v5.59: hide the crop layer immediately. The v5.58 fade-out
+    // left a full-screen view over the canvas during (and, if the
+    // animation was interrupted, after) the transition, swallowing
+    // drag touches -- highlight/blur appeared dead after cropping.
+    self.cropView.hidden = YES;
+    self.cropView.userInteractionEnabled = NO;
+    self.cropView.alpha = 1;
+    self.cropImageView.alpha = 1;
+    self.cropOverlay.alpha = 1;
+    self.cropImageView.transform = CGAffineTransformIdentity;
+    self.cropOverlay.transform = CGAffineTransformIdentity;
+    self.cropImageView.image = nil; // free the preview bitmap
+    [self setNeedsStatusBarAppearanceUpdate];
+    // Restore canvas interaction state unconditionally.
+    self.scrollView.userInteractionEnabled = YES;
+    self.overlay.userInteractionEnabled = YES;
+    self.scrollView.panGestureRecognizer.enabled = YES;
+    self.suppressTouchEnd = NO;
+    self.previewElement = nil;
+    self.movingIndex = -1;
+    self.strokeSnapshotActive = NO;
+    self.strokeMarksSnapshot = nil;
+    [self.view bringSubviewToFront:self.topToolbar];
+    [self.view bringSubviewToFront:self.toolTabBar];
+    [self.view bringSubviewToFront:self.actionGlassContainer];
+    [self refreshToolUI];
 }
 
 - (CGRect)tmCropDisplayRect {
@@ -2017,10 +2088,22 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 - (void)tmSetCropDisplayRect:(CGRect)r {
     CGRect img = self.cropImageRect;
     if (CGRectIsEmpty(img)) return;
-    CGFloat minW = MIN(44.0, img.size.width);
-    CGFloat minH = MIN(44.0, img.size.height);
-    r.size.width = MAX(minW, MIN(img.size.width, r.size.width));
-    r.size.height = MAX(minH, MIN(img.size.height, r.size.height));
+    CGFloat minW = MIN(14.0, img.size.width);
+    CGFloat minH = MIN(14.0, img.size.height);
+    if (self.cropAspect > 0) {
+        // Ratio-linked clamp: never break the locked ratio.
+        CGFloat w = MAX(MAX(minW, minH * self.cropAspect),
+                        MIN(img.size.width, r.size.width));
+        CGFloat h = w / self.cropAspect;
+        if (h > img.size.height) {
+            h = img.size.height;
+            w = h * self.cropAspect;
+        }
+        r.size = CGSizeMake(w, h);
+    } else {
+        r.size.width = MAX(minW, MIN(img.size.width, r.size.width));
+        r.size.height = MAX(minH, MIN(img.size.height, r.size.height));
+    }
     r.origin.x = MAX(img.origin.x,
                      MIN(CGRectGetMaxX(img) - r.size.width, r.origin.x));
     r.origin.y = MAX(img.origin.y,
@@ -2038,6 +2121,11 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 - (void)layoutCropUI {
     if (!self.cropView) return;
     CGRect b = self.view.bounds;
+    if (!CGSizeEqualToSize(b.size, self.cropView.bounds.size) &&
+        self.cropView.bounds.size.width > 0) {
+        [self tmStopCropAnim:NO];
+        self.cropDragMode = 0;
+    }
     UIEdgeInsets safe = self.view.safeAreaInsets;
     self.cropView.frame = b;
     CGFloat topY = safe.top + 2;
@@ -2048,7 +2136,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.cropBottomToolbar.frame =
         CGRectMake(8, bottomY, MAX(0, b.size.width - 16), bottomH);
     self.cropRatioControl.frame =
-        CGRectMake(8, 11, MAX(0, b.size.width - 48), 40);
+        CGRectMake(0, 0, MAX(0, b.size.width - 32), 40);
     // Image fits between the native toolbars. The crop rect is
     // stored normalized, so rotation/resize just re-derives the
     // display rect -- the framing survives.
@@ -2079,7 +2167,18 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
 }
 
+- (void)tmStopCropAnim:(BOOL)snapToTarget {
+    if (self.cropAnimLink) {
+        [self.cropAnimLink invalidate];
+        self.cropAnimLink = nil;
+        if (snapToTarget && self.cropActive)
+            [self tmSetCropDisplayRect:self.cropAnimTargetRect];
+    }
+}
+
 - (void)cropRatioChanged:(UISegmentedControl *)sender {
+    if (!self.cropActive) return;
+    [self tmStopCropAnim:NO];
     [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
     self.cropRatioIndex = sender.selectedSegmentIndex;
     CGSize pixelSize = self.contentView.bounds.size;
@@ -2096,8 +2195,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     // possible, springing to the new frame like Photos.
     CGRect img = self.cropImageRect;
     CGRect r = [self tmCropDisplayRect];
-    CGFloat area = MAX(44.0 * 44.0, r.size.width * r.size.height);
+    CGFloat area = MAX(14.0 * 14.0, r.size.width * r.size.height);
     CGFloat w = sqrt(area * self.cropAspect);
+    w = MAX(w, MAX(14.0, 14.0 * self.cropAspect));
     CGFloat h = w / self.cropAspect;
     if (w > img.size.width) { w = img.size.width; h = w / self.cropAspect; }
     if (h > img.size.height) { h = img.size.height; w = h * self.cropAspect; }
@@ -2107,25 +2207,31 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         [self tmSetCropDisplayRect:target];
         return;
     }
-    CGRect from = r;
-    NSTimeInterval start = CACurrentMediaTime();
+    self.cropAnimTargetRect = target;
+    static char kFrom, kTo, kStart;
     CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self
         selector:@selector(tmCropFrameAnimTick:)];
-    objc_setAssociatedObject(link, "tmFrom",
-        [NSValue valueWithCGRect:from], OBJC_ASSOCIATION_RETAIN);
-    objc_setAssociatedObject(link, "tmTo",
+    objc_setAssociatedObject(link, &kFrom,
+        [NSValue valueWithCGRect:r], OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(link, &kTo,
         [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN);
-    objc_setAssociatedObject(link, "tmStart", @(start),
+    objc_setAssociatedObject(link, &kStart, @(CACurrentMediaTime()),
         OBJC_ASSOCIATION_RETAIN);
+    self.cropAnimLink = link;
     [link addToRunLoop:[NSRunLoop mainRunLoop]
                forMode:NSRunLoopCommonModes];
 }
 
 - (void)tmCropFrameAnimTick:(CADisplayLink *)link {
-    CGRect from = [objc_getAssociatedObject(link, "tmFrom") CGRectValue];
-    CGRect to = [objc_getAssociatedObject(link, "tmTo") CGRectValue];
+    if (!self.cropActive || link != self.cropAnimLink) {
+        [link invalidate];
+        return;
+    }
+    static char kFrom, kTo, kStart;
+    CGRect from = [objc_getAssociatedObject(link, &kFrom) CGRectValue];
+    CGRect to = [objc_getAssociatedObject(link, &kTo) CGRectValue];
     NSTimeInterval start =
-        [objc_getAssociatedObject(link, "tmStart") doubleValue];
+        [objc_getAssociatedObject(link, &kStart) doubleValue];
     CGFloat t = MIN(1.0, (CACurrentMediaTime() - start) / 0.35);
     // ease-out cubic, system-spring feel without overshoot on a
     // frame the user is about to drag.
@@ -2136,10 +2242,15 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         from.size.width + (to.size.width - from.size.width) * e,
         from.size.height + (to.size.height - from.size.height) * e);
     [self tmSetCropDisplayRect:r];
-    if (t >= 1.0) [link invalidate];
+    if (t >= 1.0) {
+        [link invalidate];
+        if (self.cropAnimLink == link) self.cropAnimLink = nil;
+    }
 }
 
 - (void)cropResetTapped {
+    if (!self.cropActive) return;
+    [self tmStopCropAnim:NO];
     [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
     self.cropAspect = 0;
     self.cropRatioIndex = 0;
@@ -2155,13 +2266,20 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 // Drag modes: 1 move, 2 TL, 3 TR, 4 BL, 5 BR, 6 left, 7 right,
 // 8 top, 9 bottom. Handle grab zones are 48x48pt.
 - (void)cropPan:(UIPanGestureRecognizer *)pan {
+    if (!self.cropActive) return;
     CGPoint point = [pan locationInView:self.cropOverlay];
     CGRect img = self.cropImageRect;
     if (pan.state == UIGestureRecognizerStateBegan) {
+        [self tmStopCropAnim:NO];
+        // Pan Began fires after ~10pt of travel; recover touch-down.
+        CGPoint translation = [pan translationInView:self.cropOverlay];
+        point = CGPointMake(point.x - translation.x,
+                            point.y - translation.y);
         CGRect r = [self tmCropDisplayRect];
         self.cropDragStartPoint = point;
         self.cropDragStartRect = r;
         self.cropDragMode = 0;
+        self.cropDragGrabOffset = CGPointZero;
         struct { NSInteger mode; CGPoint c; } handles[] = {
             {2, r.origin},
             {3, CGPointMake(CGRectGetMaxX(r), r.origin.y)},
@@ -2172,11 +2290,23 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             {8, CGPointMake(CGRectGetMidX(r), r.origin.y)},
             {9, CGPointMake(CGRectGetMidX(r), CGRectGetMaxY(r))},
         };
+        // Interior (away from edges) always moves, even small frames.
+        CGRect interior = CGRectInset(r, 16, 16);
+        if (interior.size.width > 0 && interior.size.height > 0 &&
+            CGRectContainsPoint(interior, point)) {
+            self.cropDragMode = 1;
+            return;
+        }
+        CGFloat bestDist = CGFLOAT_MAX;
         for (NSInteger i = 0; i < 8; i++) {
-            if (fabs(point.x - handles[i].c.x) <= 24 &&
-                fabs(point.y - handles[i].c.y) <= 24) {
+            CGFloat d = hypot(point.x - handles[i].c.x,
+                              point.y - handles[i].c.y);
+            if (d <= 28 && d < bestDist) {
+                bestDist = d;
                 self.cropDragMode = handles[i].mode;
-                break;
+                self.cropDragGrabOffset =
+                    CGPointMake(point.x - handles[i].c.x,
+                                point.y - handles[i].c.y);
             }
         }
         if (self.cropDragMode == 0 && CGRectContainsPoint(r, point)) {
@@ -2195,7 +2325,10 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     CGRect start = self.cropDragStartRect;
     CGFloat dx = point.x - self.cropDragStartPoint.x;
     CGFloat dy = point.y - self.cropDragStartPoint.y;
-    CGFloat minEdge = 44.0;
+    // Effective handle point (no grab-offset jump in ratio mode).
+    point = CGPointMake(point.x - self.cropDragGrabOffset.x,
+                        point.y - self.cropDragGrabOffset.y);
+    CGFloat minEdge = 14.0;
     CGRect r = start;
     if (self.cropDragMode == 1) {
         r.origin.x += dx;
@@ -2216,8 +2349,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                                   : CGRectGetMaxX(img) - anchor.x;
             CGFloat availH = top ? anchor.y - img.origin.y
                                  : CGRectGetMaxY(img) - anchor.y;
-            CGFloat wantW = MAX(fabs(point.x - anchor.x),
-                                fabs(point.y - anchor.y) * aspect);
+            CGFloat relX = left ? anchor.x - point.x : point.x - anchor.x;
+            CGFloat relY = top ? anchor.y - point.y : point.y - anchor.y;
+            CGFloat wantW = MAX(relX, relY * aspect);
             CGFloat maxW = MIN(availW, availH * aspect);
             CGFloat minW = MIN(maxW, MAX(minEdge, minEdge * aspect));
             CGFloat w = MAX(minW, MIN(maxW, wantW));
@@ -2231,7 +2365,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                                   : CGRectGetMaxX(img) - anchorX;
             CGFloat maxW = MIN(availW, img.size.height * aspect);
             CGFloat minW = MIN(maxW, MAX(minEdge, minEdge * aspect));
-            CGFloat w = MAX(minW, MIN(maxW, fabs(point.x - anchorX)));
+            CGFloat rel = left ? anchorX - point.x : point.x - anchorX;
+            CGFloat w = MAX(minW, MIN(maxW, rel));
             CGFloat h = w / aspect;
             r = CGRectMake(left ? anchorX - w : anchorX,
                            CGRectGetMidY(start) - h / 2, w, h);
@@ -2242,7 +2377,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                                  : CGRectGetMaxY(img) - anchorY;
             CGFloat maxH = MIN(availH, img.size.width / aspect);
             CGFloat minH = MIN(maxH, MAX(minEdge, minEdge / aspect));
-            CGFloat h = MAX(minH, MIN(maxH, fabs(point.y - anchorY)));
+            CGFloat rel = top ? anchorY - point.y : point.y - anchorY;
+            CGFloat h = MAX(minH, MIN(maxH, rel));
             CGFloat w = h * aspect;
             r = CGRectMake(CGRectGetMidX(start) - w / 2,
                            top ? anchorY - h : anchorY, w, h);
@@ -2286,10 +2422,15 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (type == TMToolArrow) {
         CGPoint from = [el[@"from"] CGPointValue];
         CGPoint to = [el[@"to"] CGPointValue];
-        return CGRectMake(MIN(from.x, to.x), MIN(from.y, to.y),
-                          fabs(to.x - from.x), fabs(to.y - from.y));
+        CGFloat pad = MAX([self lineWidthForElement:el] * 2.2,
+                          [self minImageDim] * 0.03);
+        return CGRectInset(CGRectMake(MIN(from.x, to.x), MIN(from.y, to.y),
+                          MAX(1.0, fabs(to.x - from.x)),
+                          MAX(1.0, fabs(to.y - from.y))), -pad, -pad);
     }
-    return [el[@"rect"] CGRectValue];
+    CGRect r = [el[@"rect"] CGRectValue];
+    CGFloat pad = [self lineWidthForElement:el] / 2;
+    return CGRectInset(r, -pad, -pad);
 }
 
 - (void)cropDoneTapped {
@@ -2297,6 +2438,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         [self exitCropMode];
         return;
     }
+    [self tmStopCropAnim:YES]; // land on selected ratio, not mid-frame
     [self tmSyncCoordinateSpaceToCGImage];
     // Pixel rect from normalized selection x CGImage pixels.
     // All four edges use the same llround rule, then intersect
@@ -2317,10 +2459,17 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     CGRect pixelRect = CGRectIntersection(
         CGRectMake(x0, y0, x1 - x0, y1 - y0),
         CGRectMake(0, 0, pixelSize.width, pixelSize.height));
-    if (CGRectIsNull(pixelRect) || pixelRect.size.width < 1 ||
-        pixelRect.size.height < 1) {
+    if (CGRectIsNull(pixelRect)) {
         [self exitCropMode];
         return;
+    }
+    if (pixelRect.size.width < 1) {
+        pixelRect.size.width = 1;
+        pixelRect.origin.x = MIN(pixelRect.origin.x, pixelSize.width - 1);
+    }
+    if (pixelRect.size.height < 1) {
+        pixelRect.size.height = 1;
+        pixelRect.origin.y = MIN(pixelRect.origin.y, pixelSize.height - 1);
     }
     BOOL isFull = (pixelRect.origin.x <= 1 && pixelRect.origin.y <= 1 &&
                    CGRectGetMaxX(pixelRect) >= pixelSize.width - 1 &&
@@ -2345,6 +2494,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
 
     [self pushUndo]; // snapshot carries pre-crop image + chars
+    self.imageGeneration++;
+    self.strokeMarksSnapshot = nil;
+    self.strokeSnapshotActive = NO;
+    CGFloat oldMinDim = [self minImageDim];
+    CGFloat newMinDim = MIN(pixelRect.size.width, pixelRect.size.height);
+    CGFloat scaleK = newMinDim > 0 ? oldMinDim / newMinDim : 1.0;
     CGPoint origin = pixelRect.origin;
 
     // Elements: drop fully-outside ones, shift the rest.
@@ -2376,6 +2531,14 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             CGPoint t = [el[@"to"] CGPointValue];
             el[@"to"] = [NSValue valueWithCGPoint:
                 CGPointMake(t.x - origin.x, t.y - origin.y)];
+        }
+        // Element sizes are relative to minImageDim; compensate so
+        // text/numbers/line widths keep their pixel size post-crop.
+        TMTool elType = (TMTool)[el[@"type"] integerValue];
+        if (elType == TMToolRect || elType == TMToolArrow ||
+            elType == TMToolText || elType == TMToolNumber) {
+            CGFloat cur = el[@"scale"] ? [el[@"scale"] doubleValue] : 1.0;
+            el[@"scale"] = @(cur * scaleK);
         }
         [kept addObject:el];
     }
@@ -2441,7 +2604,16 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     [self.overlay setNeedsDisplay];
     [self syncUndoVisibility];
     [self syncDeleteVisibility];
-    if (self.tool == TMToolBlur) [self prepareBlurImages];
+    // Blur cache was cleared above; rebuild unconditionally so
+    // switching to the blur tool later never finds it empty/stale.
+    [self prepareBlurImages];
+    // If no OCR chars survived (or OCR had not finished pre-crop),
+    // re-recognize on the cropped image or highlight has nothing
+    // to paint. Only when no marks depend on the old indices.
+    if (self.chars.count == 0 && self.marks.count == 0) {
+        self.ocrRunning = NO;
+        [self runOCR];
+    }
     [[[UINotificationFeedbackGenerator alloc] init]
         notificationOccurred:UINotificationFeedbackTypeSuccess];
 }
@@ -2462,8 +2634,15 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 }
 
 - (void)saveImage {
+    if (self.saveInFlight) return;
     UIImage *result = [self renderedImage];
-    if (!result) return;
+    if (!result) {
+        self.statusLabel.text = @"先选一张图片";
+        return;
+    }
+    self.saveInFlight = YES;
+    self.saveItem.enabled = NO;
+    NSInteger token = ++self.saveToken;
     if (self.extensionMode) {
         if (self.onSaveImage) self.onSaveImage(result);
         return;
@@ -2472,6 +2651,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         [PHAssetChangeRequest creationRequestForAssetFromImage:result];
     } completionHandler:^(BOOL success, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (token != self.saveToken) return;
+            self.saveInFlight = NO;
+            self.saveItem.enabled = YES;
             UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
                 configurationWithPointSize:17
                                    weight:UIImageSymbolWeightSemibold];
@@ -2480,10 +2662,13 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                withConfiguration:cfg];
             self.saveItem.tintColor = success
                 ? [UIColor colorWithRed:0.133 green:0.773 blue:0.369 alpha:1.0]
-                : [UIColor colorWithWhite:0.08 alpha:1.0];
+                : [UIColor systemRedColor];
+            self.statusLabel.text = success ? @"已保存到相册"
+                                            : @"保存失败，请检查相册权限";
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(1.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
+                if (token != self.saveToken) return;
                 self.saveItem.image = [UIImage
                     systemImageNamed:@"square.and.arrow.down"
                    withConfiguration:cfg];
@@ -2495,11 +2680,18 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 }
 
 - (void)shareImage {
+    if (self.presentedViewController) return;
     UIImage *result = [self renderedImage];
-    if (!result) return;
+    if (!result) {
+        self.statusLabel.text = @"先选一张图片";
+        return;
+    }
     UIActivityViewController *share = [[UIActivityViewController alloc]
         initWithActivityItems:@[result] applicationActivities:nil];
-    share.popoverPresentationController.sourceView = self.view;
+    share.popoverPresentationController.sourceView = self.topToolbar;
+    share.popoverPresentationController.sourceRect =
+        CGRectMake(self.topToolbar.bounds.size.width - 90, 0, 44,
+                   self.topToolbar.bounds.size.height);
     [self presentViewController:share animated:YES completion:nil];
 }
 

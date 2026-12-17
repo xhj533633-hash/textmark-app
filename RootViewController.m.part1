@@ -26,8 +26,11 @@ static NSArray<UIColor *> *TMHighlightColors(void) {
 }
 
 static NSArray<NSNumber *> *TMColorToRGBA(UIColor *color) {
-    CGFloat r, g, b, a;
-    [color getRed:&r green:&g blue:&b alpha:&a];
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (!color || ![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (color && [color getWhite:&w alpha:&a]) { r = g = b = w; }
+    }
     return @[@(r), @(g), @(b)];
 }
 
@@ -85,18 +88,22 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         // (0 = regular). There is no +effectWithStyle: factory.
         id glass = [[glassClass alloc] init];
         if (glass) {
-            if ([glass respondsToSelector:NSSelectorFromString(@"setStyle:")]) {
-                [glass setValue:@0 forKey:@"style"];
-            }
-            if ([glass respondsToSelector:NSSelectorFromString(@"setInteractive:")]) {
-                [glass setValue:@YES forKey:@"interactive"];
-            }
-            if ([glass respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
-                [glass setValue:[UIColor colorWithWhite:1.0 alpha:0.03]
-                         forKey:@"tintColor"];
-            }
-            effect = glass;
-            usingGlass = YES;
+            @try {
+                if ([glass respondsToSelector:NSSelectorFromString(@"setStyle:")]) {
+                    [glass setValue:@0 forKey:@"style"];
+                }
+                if ([glass respondsToSelector:NSSelectorFromString(@"setInteractive:")]) {
+                    [glass setValue:@YES forKey:@"interactive"];
+                }
+                if ([glass respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
+                    [glass setValue:[UIColor colorWithWhite:1.0 alpha:0.03]
+                             forKey:@"tintColor"];
+                }
+                if ([glass isKindOfClass:[UIVisualEffect class]]) {
+                    effect = glass;
+                    usingGlass = YES;
+                }
+            } @catch (NSException *e) { effect = nil; usingGlass = NO; }
         }
     }
     if (!effect) {
@@ -148,9 +155,12 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if (!cls) return nil;
     id effect = [[cls alloc] init];
     if (!effect) return nil;
-    if ([effect respondsToSelector:NSSelectorFromString(@"setSpacing:")]) {
-        [effect setValue:@(spacing) forKey:@"spacing"];
-    }
+    @try {
+        if ([effect respondsToSelector:NSSelectorFromString(@"setSpacing:")]) {
+            [effect setValue:@(spacing) forKey:@"spacing"];
+        }
+    } @catch (NSException *e) {}
+    if (![effect isKindOfClass:[UIVisualEffect class]]) return nil;
     UIVisualEffectView *view =
         [[UIVisualEffectView alloc] initWithEffect:effect];
     view.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
@@ -162,10 +172,12 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 - (void)overlayTouchesBegan:(CGPoint)point;
 - (void)overlayTouchesMoved:(CGPoint)point;
 - (void)overlayTouchesEnded:(CGPoint)point;
+- (void)overlayTouchesCancelled;
 @end
 
 @interface TMOverlayView : UIView
 @property (nonatomic, weak) id<TMOverlayDelegate> delegate;
+@property (nonatomic, weak) UITouch *activeTouch;
 @property (nonatomic, copy) void (^drawBlock)(CGContextRef ctx, CGSize size);
 @end
 
@@ -174,19 +186,27 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if (self.drawBlock) self.drawBlock(UIGraphicsGetCurrentContext(), self.bounds.size);
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self.delegate overlayTouchesBegan:[touches.anyObject locationInView:self]];
+    if (self.activeTouch) return; // second finger: pinch/pan, not drawing
+    self.activeTouch = touches.anyObject;
+    [self.delegate overlayTouchesBegan:[self.activeTouch locationInView:self]];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    UITouch *touch = touches.anyObject;
+    if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
+    UITouch *touch = self.activeTouch;
     NSArray<UITouch *> *coalesced = [event coalescedTouchesForTouch:touch];
     if (coalesced.count > 0) touch = coalesced.lastObject;
     [self.delegate overlayTouchesMoved:[touch locationInView:self]];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self.delegate overlayTouchesEnded:[touches.anyObject locationInView:self]];
+    if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
+    CGPoint point = [self.activeTouch locationInView:self];
+    self.activeTouch = nil;
+    [self.delegate overlayTouchesEnded:point];
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    [self.delegate overlayTouchesEnded:[touches.anyObject locationInView:self]];
+    if (!self.activeTouch || ![touches containsObject:self.activeTouch]) return;
+    self.activeTouch = nil;
+    [self.delegate overlayTouchesCancelled];
 }
 @end
 
@@ -273,7 +293,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @end
 
 @interface RootViewController () <UIScrollViewDelegate, UITabBarDelegate,
-    UIContextMenuInteractionDelegate, UIPopoverPresentationControllerDelegate,
+    UIPopoverPresentationControllerDelegate,
     UIGestureRecognizerDelegate, PHPickerViewControllerDelegate,
     UIImagePickerControllerDelegate,
     UINavigationControllerDelegate, TMOverlayDelegate, UITextFieldDelegate>
@@ -292,6 +312,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @property (nonatomic, strong) UIToolbar *topToolbar; // v5.58 native
 @property (nonatomic, strong) UIBarButtonItem *closeItem;
 @property (nonatomic, strong) UIBarButtonItem *saveItem;
+@property (nonatomic, strong) UIBarButtonItem *shareItem;
+@property (nonatomic, assign) NSInteger saveToken;
+@property (nonatomic, assign) BOOL saveInFlight;
 @property (nonatomic, strong) UIVisualEffectView *actionGlassContainer; // v5.58
 @property (nonatomic, strong) UIVisualEffectView *contextPill;
 @property (nonatomic, strong) UIVisualEffectView *mainGlass;
@@ -318,6 +341,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @property (nonatomic, assign) NSInteger cropRatioIndex;
 @property (nonatomic, assign) NSInteger cropDragMode; // 0 none 1 move 2-5 corners 6-9 edges
 @property (nonatomic, assign) CGPoint cropDragStartPoint;
+@property (nonatomic, assign) CGPoint cropDragGrabOffset;
+@property (nonatomic, strong) CADisplayLink *cropAnimLink;
+@property (nonatomic, assign) CGRect cropAnimTargetRect;
 @property (nonatomic, assign) CGRect cropDragStartRect; // display coords
 @property (nonatomic, strong) NSMutableArray<UIButton *> *actionButtons;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *actionLabels;
@@ -371,6 +397,15 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @property (nonatomic, assign) BOOL suppressTouchEnd;
 @property (nonatomic, assign) NSInteger undoCountAtTouchBegin; // v5.58
 @property (nonatomic, strong) NSDictionary *strokeMarksSnapshot;
+@property (nonatomic, assign) BOOL strokeSnapshotActive; // v5.59 this-touch only
+@property (nonatomic, strong) NSDictionary *touchUndoSnapshot; // identity
+@property (nonatomic, strong) NSArray *touchBeginElements;
+@property (nonatomic, assign) NSInteger touchBeginSelectedIndex;
+@property (nonatomic, strong) NSDictionary *touchBeginEditingStyle;
+@property (nonatomic, strong) NSDictionary *optionsUndoSnapshot;
+@property (nonatomic, assign) NSInteger imageGeneration;
+@property (nonatomic, assign) BOOL ocrRunning;
+@property (nonatomic, assign) BOOL inLayout;
 @property (nonatomic, assign) NSInteger strokeStartChar;
 @property (nonatomic, assign) BOOL paragraphMode;
 @property (nonatomic, strong) UIButton *draggedToolButton;
@@ -441,6 +476,12 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 - (void)layoutOptionsContentsWithWidth:(CGFloat)panelW;
 - (void)hideOptionsPanel;
 - (void)showOptionsPanel;
+- (NSArray<UIImageView *> *)tmTabIconViews;
+- (CGRect)tmTabSlotRect:(NSInteger)slot;
+- (void)tmStopCropAnim:(BOOL)snapToTarget;
+- (void)tmRemoveTouchUndo;
+- (void)tmRollbackTouchBegin;
+- (BOOL)tmHasBlurElements;
 @end
 
 @implementation RootViewController
@@ -463,8 +504,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     self.toolScales = [NSMutableDictionary dictionary];
     self.toolColors = [NSMutableDictionary dictionary];
     [self loadSpecs];
-    self.highlightAlpha = 0.45;
-    self.spotlightAlpha = 0.55;
+    self.highlightAlpha = MAX(0.12, MIN(0.9, self.highlightAlpha ?: 0.45));
+    self.spotlightAlpha = MAX(0.12, MIN(0.9, self.spotlightAlpha ?: 0.55));
+    self.sizeIndex = MAX(0, MIN(2, self.sizeIndex));
     self.selectedIndex = -1;
     self.movingIndex = -1;
     self.cacheExcludedIndex = -2;
@@ -523,22 +565,29 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     // v5.58: system scroll-edge fade where the image slides
     // under the top toolbar / tab bar (iOS 26 UIScrollEdgeEffect,
     // reflection; no-op on older systems).
-    @try {
-        Class edgeCls = NSClassFromString(@"UIScrollEdgeEffect");
-        if (edgeCls) {
-            for (NSString *key in @[@"topEdgeEffect", @"bottomEdgeEffect"]) {
-                id effect = [[edgeCls alloc] init];
-                if (effect) {
-                    [self.scrollView setValue:effect forKey:key];
-                }
-            }
+    if (NSClassFromString(@"UIScrollEdgeEffect")) {
+        for (NSString *key in @[@"topEdgeEffect", @"bottomEdgeEffect"]) {
+            @try {
+                // The effects are system-owned (read-only); touching
+                // the getter materializes the default soft fade.
+                (void)[self.scrollView valueForKey:key];
+            } @catch (NSException *e) {}
         }
-    } @catch (NSException *e) {}
+    }
 
-    // v5.58: long-press a mark -> system context menu.
-    UIContextMenuInteraction *menuInteraction =
-        [[UIContextMenuInteraction alloc] initWithDelegate:self];
-    [self.overlay addInteraction:menuInteraction];
+    // v5.59: long-press a mark -> same edit panel as double-tap.
+    // (v5.58 UIContextMenuInteraction on the canvas conflicted with
+    // highlight/blur drags: its recognizer + rollback could swallow
+    // or erase an in-progress stroke.) Stationary-only recognizer:
+    // any real drag fails it immediately, drawing is untouched.
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(canvasLongPressed:)];
+    longPress.minimumPressDuration = 0.45;
+    longPress.allowableMovement = 12;
+    longPress.delaysTouchesBegan = NO;
+    longPress.cancelsTouchesInView = NO;
+    [self.overlay addGestureRecognizer:longPress];
 
     [self buildTopBar];
     [self buildBottomBar];
@@ -546,9 +595,23 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     [self buildFloatingUI];
     [self buildEmptyView];
     [self buildCropUI]; // v5.54, hidden until crop is tapped
+    // Empty state must not bury the native bars / status text.
+    [self.view bringSubviewToFront:self.topToolbar];
+    [self.view bringSubviewToFront:self.toolTabBar];
     [self refreshToolUI];
     [self syncColorDots];
     [self syncColorButton];
+}
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    return self.cropActive ? UIStatusBarStyleLightContent
+                           : UIStatusBarStyleDefault;
+}
+
+- (void)dealloc {
+    [_previewLink invalidate];
+    [_cropAnimLink invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -641,7 +704,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     [bar addSubview:change];
 
     self.statusLabel = [[UILabel alloc] init];
-    self.statusLabel.textColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    self.statusLabel.textColor = [UIColor colorWithWhite:0.0 alpha:0.72];
     self.statusLabel.font = [UIFont systemFontOfSize:13];
     self.statusLabel.textAlignment = NSTextAlignmentCenter;
     self.statusLabel.adjustsFontSizeToFitWidth = YES;
@@ -702,7 +765,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
             UIGraphicsEndImageContext();
         }
         config.image = symbol;
-        if (symbol) [self.toolImages addObject:symbol];
+        [self.toolImages addObject:symbol ?: [[UIImage alloc] init]]; // keep index alignment
         config.title = titles[i];
         config.imagePlacement = NSDirectionalRectEdgeTop;
         config.imagePadding = 3;
@@ -911,6 +974,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
                              barMetrics:UIBarMetricsDefault];
     [self.topToolbar setShadowImage:[[UIImage alloc] init]
                  forToolbarPosition:UIBarPositionAny];
+    [self.topToolbar setBackgroundImage:[[UIImage alloc] init]
+                     forToolbarPosition:UIBarPositionAny
+                             barMetrics:UIBarMetricsCompact];
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
         configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
     self.closeItem = [[UIBarButtonItem alloc]
@@ -918,13 +984,19 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
                               withConfiguration:cfg]
                 style:UIBarButtonItemStylePlain
                target:self action:@selector(pickFromLibrary)];
-    self.closeItem.accessibilityLabel = @"换图";
+    self.closeItem.accessibilityLabel = self.extensionMode ? @"关闭" : @"换图";
     self.saveItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"square.and.arrow.down"
                               withConfiguration:cfg]
                 style:UIBarButtonItemStylePlain
                target:self action:@selector(saveImage)];
     self.saveItem.accessibilityLabel = @"保存";
+    self.shareItem = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"square.and.arrow.up"
+                              withConfiguration:cfg]
+                style:UIBarButtonItemStylePlain
+               target:self action:@selector(shareImage)];
+    self.shareItem.accessibilityLabel = @"分享";
     [self.statusLabel removeFromSuperview];
     self.statusLabel.frame = CGRectMake(0, 0, 170, 32);
     UIBarButtonItem *statusItem = [[UIBarButtonItem alloc]
@@ -933,7 +1005,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
                              target:nil action:nil];
     self.topToolbar.items = @[self.closeItem, flex, statusItem, flex,
-                              self.saveItem];
+                              self.shareItem, self.saveItem];
     [self.view addSubview:self.topToolbar];
 
     // Context pill: current tool's controls
@@ -1040,7 +1112,18 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     // Six circular tools at the very bottom, label under each; no clear button.
     NSArray<NSNumber *> *savedOrder = [[NSUserDefaults standardUserDefaults]
         arrayForKey:@"tm_tool_order"];
-    if (savedOrder.count == self.toolButtons.count) {
+    BOOL orderValid = savedOrder.count == self.toolButtons.count &&
+        [NSSet setWithArray:savedOrder].count == savedOrder.count;
+    if (orderValid) {
+        for (NSNumber *toolID in savedOrder) {
+            if (![toolID isKindOfClass:[NSNumber class]] ||
+                toolID.integerValue < 0 ||
+                toolID.integerValue >= (NSInteger)self.toolButtons.count) {
+                orderValid = NO; break;
+            }
+        }
+    }
+    if (orderValid) {
         NSMutableArray *orderedButtons = [NSMutableArray array];
         NSMutableArray *orderedLabels = [NSMutableArray array];
         for (NSNumber *toolID in savedOrder) {
@@ -1387,7 +1470,8 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if (shouldShow == self.undoShown) return;
     self.undoShown = shouldShow;
     self.undoGlass.hidden = !shouldShow;
-    [self.view bringSubviewToFront:self.actionGlassContainer];
+    if (!self.cropActive)
+        [self.view bringSubviewToFront:self.actionGlassContainer];
     [self tmSpringActionGlass];
 }
 
@@ -1402,7 +1486,8 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if (shouldShow == self.deleteShown) return;
     self.deleteShown = shouldShow;
     self.deleteGlass.hidden = !shouldShow;
-    [self.view bringSubviewToFront:self.actionGlassContainer];
+    if (!self.cropActive)
+        [self.view bringSubviewToFront:self.actionGlassContainer];
     [self tmSpringActionGlass];
 }
 
@@ -1462,26 +1547,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 // effect). Tab item image views are private; find them by
 // geometry, guarded -- if the hierarchy differs, no bounce.
 - (void)tmBounceTabIconAtSlot:(NSInteger)slot {
-    NSMutableArray<UIImageView *> *icons = [NSMutableArray array];
-    NSMutableArray<UIView *> *stack =
-        [NSMutableArray arrayWithObject:self.toolTabBar];
-    while (stack.count) {
-        UIView *v = stack.lastObject;
-        [stack removeLastObject];
-        if ([v isKindOfClass:[UIImageView class]] &&
-            v.bounds.size.width > 8 && v.bounds.size.width < 60) {
-            [icons addObject:(UIImageView *)v];
-        }
-        [stack addObjectsFromArray:v.subviews];
-    }
-    if (icons.count != self.toolTabItems.count) return;
-    [icons sortUsingComparator:^NSComparisonResult(UIImageView *a,
-                                                    UIImageView *b) {
-        CGRect fa = [a convertRect:a.bounds toView:self.toolTabBar];
-        CGRect fb = [b convertRect:b.bounds toView:self.toolTabBar];
-        return fa.origin.x < fb.origin.x ? NSOrderedAscending
-                                         : NSOrderedDescending;
-    }];
+    NSArray<UIImageView *> *icons = [self tmTabIconViews];
     if (slot >= 0 && slot < (NSInteger)icons.count) {
         TMAddSymbolBounce(icons[slot]);
     }
@@ -1510,10 +1576,24 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 
 - (void)tmTabBarDoubleTapped:(UITapGestureRecognizer *)recognizer {
     if (recognizer.state != UIGestureRecognizerStateEnded) return;
-    CGFloat itemW = [self tmToolItemWidth];
-    if (itemW <= 0) return;
-    NSInteger slot = (NSInteger)floor(
-        [recognizer locationInView:self.toolTabBar].x / itemW);
+    CGPoint loc = [recognizer locationInView:self.toolTabBar];
+    if (loc.y > self.toolTabBar.bounds.size.height -
+                    self.view.safeAreaInsets.bottom + 12) return;
+    NSInteger slot = -1;
+    NSArray<UIImageView *> *icons = [self tmTabIconViews];
+    if (icons.count == self.toolTabItems.count) {
+        CGFloat best = CGFLOAT_MAX;
+        for (NSUInteger i = 0; i < icons.count; i++) {
+            CGRect f = [icons[i] convertRect:icons[i].bounds
+                                       toView:self.toolTabBar];
+            CGFloat d = fabs(CGRectGetMidX(f) - loc.x);
+            if (d < best) { best = d; slot = (NSInteger)i; }
+        }
+    } else {
+        CGFloat itemW = [self tmToolItemWidth];
+        if (itemW <= 0) return;
+        slot = (NSInteger)floor(loc.x / itemW);
+    }
     slot = MAX(0, MIN((NSInteger)self.toolTabItems.count - 1, slot));
     UITabBarItem *item = self.toolTabItems[slot];
     if (item.tag == 7) { // crop: no options panel, just enter
@@ -1539,14 +1619,70 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 // bar. System supplies material, arrow and dismiss animation;
 // tapping the canvas dismisses (popover outside-tap), double-tap
 // tool toggles, keyboard repositions it natively.
+- (CGRect)tmTabSlotRect:(NSInteger)slot {
+    // Actual icon geometry (floating capsule is inset, slots are
+    // not screen-width/8); falls back to even division.
+    NSArray<UIImageView *> *icons = [self tmTabIconViews];
+    if (slot >= 0 && slot < (NSInteger)icons.count) {
+        CGRect f = [icons[slot] convertRect:icons[slot].bounds
+                                     toView:self.toolTabBar];
+        return CGRectMake(f.origin.x - 10, 0, f.size.width + 20,
+                          self.toolTabBar.bounds.size.height);
+    }
+    CGFloat itemW = [self tmToolItemWidth];
+    return CGRectMake(itemW * slot, 0, itemW,
+                      self.toolTabBar.bounds.size.height);
+}
+
+- (NSArray<UIImageView *> *)tmTabIconViews {
+    NSMutableArray<UIImageView *> *icons = [NSMutableArray array];
+    NSMutableArray<UIView *> *stack =
+        [NSMutableArray arrayWithObject:self.toolTabBar];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if ([v isKindOfClass:[UIImageView class]] &&
+            v.bounds.size.width > 8 && v.bounds.size.width < 60 &&
+            v.bounds.size.height > 8 && v.bounds.size.height < 60) {
+            [icons addObject:(UIImageView *)v];
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    if (icons.count != self.toolTabItems.count) return @[];
+    [icons sortUsingComparator:^NSComparisonResult(UIImageView *a,
+                                                    UIImageView *b) {
+        CGFloat ax = [a convertRect:a.bounds toView:self.toolTabBar].origin.x;
+        CGFloat bx = [b convertRect:b.bounds toView:self.toolTabBar].origin.x;
+        if (fabs(ax - bx) < 0.5) return NSOrderedSame;
+        return ax < bx ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return icons;
+}
+
 - (void)showOptionsPanel {
     if (self.optionsOpen && self.optionsVC &&
         self.presentedViewController == self.optionsVC) {
+        // Refresh anchor/content for the (possibly new) tool.
+        self.optionsVC.popoverPresentationController.sourceRect =
+            [self tmTabSlotRect:[self tmSelectedSlot]];
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
         return;
     }
-    if (self.presentedViewController) return; // picker/share up
+    if (self.presentedViewController) {
+        // Dismissal (context menu / previous popover) may still be
+        // animating; retry once instead of silently dropping.
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.45 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!weakSelf.optionsOpen &&
+                !weakSelf.presentedViewController) {
+                [weakSelf showOptionsPanel];
+            }
+        });
+        return;
+    }
     self.optionsOpen = YES;
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded]; // computes optionsPanelHeight
@@ -1563,20 +1699,35 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     UIPopoverPresentationController *pop = vc.popoverPresentationController;
     pop.delegate = self;
     pop.sourceView = self.toolTabBar;
-    CGFloat itemW = [self tmToolItemWidth];
-    NSInteger slot = [self tmSelectedSlot];
-    pop.sourceRect = CGRectMake(itemW * slot, 0, itemW,
-                                self.toolTabBar.bounds.size.height);
-    pop.permittedArrowDirections = UIPopoverArrowDirectionDown;
+    pop.sourceRect = [self tmTabSlotRect:[self tmSelectedSlot]];
+    pop.permittedArrowDirections = UIPopoverArrowDirectionDown |
+                                   UIPopoverArrowDirectionUp;
+    // Tool bar + undo/delete stay tappable while panel is open
+    // (double-tap switch/close, delete circle) like the old panel.
+    pop.passthroughViews = @[self.toolTabBar, self.actionGlassContainer,
+                             self.scrollView];
     self.optionsVC = vc;
     [self presentViewController:vc animated:YES completion:nil];
     [self.overlay setNeedsDisplay];
     [self tmSpringActionGlass]; // lift undo/delete above popover
 }
 
+- (void)tmDropPhantomOptionsUndo {
+    NSDictionary *snap = self.optionsUndoSnapshot;
+    self.optionsUndoSnapshot = nil;
+    if (!snap || ![self.undoStack containsObject:snap]) return;
+    BOOL same = [snap[@"marks"] isEqual:self.marks] &&
+        [snap[@"elements"] isEqual:self.elements];
+    if (same) {
+        [self.undoStack removeObject:snap];
+        [self syncUndoVisibility];
+    }
+}
+
 - (void)hideOptionsPanel {
     if (!self.optionsOpen) return;
     self.optionsOpen = NO;
+    [self tmDropPhantomOptionsUndo];
     [self.editContentField resignFirstResponder];
     if (self.optionsVC &&
         self.presentedViewController == self.optionsVC) {
@@ -1596,6 +1747,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if (presentationController.presentedViewController == self.optionsVC) {
         self.optionsOpen = NO;
         self.optionsVC = nil;
+        [self tmDropPhantomOptionsUndo];
         [self.editContentField resignFirstResponder];
         [self tmSpringActionGlass];
         [self syncDeleteVisibility];
@@ -1632,9 +1784,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
             ? [UIColor blackColor].CGColor
             : [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
     }
-    if (self.bgPaletteButton && self.textBGRGBA && !matched) {
-        self.bgPaletteButton.selectedColor =
-            TMColorFromRGBA(self.textBGRGBA);
+    if (self.bgPaletteButton) {
+        self.bgPaletteButton.selectedColor = self.textBGRGBA
+            ? TMColorFromRGBA(self.textBGRGBA) : nil;
     }
     self.bgNoneButton.tintColor = self.textBGRGBA
         ? [UIColor colorWithWhite:0.45 alpha:1.0] : [UIColor blackColor];
@@ -1684,9 +1836,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
             ? [UIColor blackColor].CGColor
             : [UIColor colorWithWhite:0.0 alpha:0.18].CGColor;
     }
-    if (self.strokePaletteButton && self.textStrokeRGBA && !matched) {
-        self.strokePaletteButton.selectedColor =
-            TMColorFromRGBA(self.textStrokeRGBA);
+    if (self.strokePaletteButton) {
+        self.strokePaletteButton.selectedColor = self.textStrokeRGBA
+            ? TMColorFromRGBA(self.textStrokeRGBA) : nil;
     }
     self.strokeNoneButton.tintColor = self.textStrokeRGBA
         ? [UIColor colorWithWhite:0.45 alpha:1.0] : [UIColor blackColor];
@@ -1850,8 +2002,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         self.selectedIndex >= (NSInteger)self.elements.count) return;
     NSMutableDictionary *el = self.elements[self.selectedIndex];
     if ([el[@"type"] integerValue] != TMToolText) return;
-    NSString *text = self.editContentField.text;
-    if (text.length == 0) return;
+    NSString *text = self.editContentField.text ?: @"";
     el[@"string"] = text;
     self.cacheDirty = YES;
     self.lastDragBounds = CGRectNull;
@@ -1897,6 +2048,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     NSInteger idx = [self elementIndexAtPoint:point ofTypes:nil];
     if (idx >= 0) {
         [self pushUndo];
+        self.optionsUndoSnapshot = self.touchUndoSnapshot;
         self.selectedIndex = idx;
         self.editingMarkStyle = nil;
         NSDictionary *el = self.elements[idx];
@@ -1952,6 +2104,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         CGRect r = [self.chars[i][@"rect"] CGRectValue];
         if (!CGRectContainsPoint(CGRectInset(r, -r.size.height * 0.2, -r.size.height * 0.2), point)) continue;
         [self pushUndo];
+        self.optionsUndoSnapshot = self.touchUndoSnapshot;
         self.selectedIndex = -1;
         self.editingMarkStyle = mark;
         self.tool = TMToolHighlight;
@@ -1990,21 +2143,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     // v5.38: double-tap text opens the text options panel (font
     // color / bg color / size slider, live on the element) with an
     // in-panel 编辑内容 entry; handled by openEditPanelAtPoint:.
-    NSInteger idx = [self elementIndexAtPoint:point ofTypes:@[@(TMToolNumber)]];
-    if (idx >= 0) {
-        [self pushUndo];
-        [self.elements removeObjectAtIndex:idx];
-        NSInteger next = 1;
-        for (NSMutableDictionary *el in self.elements) {
-            if ([el[@"type"] integerValue] == TMToolNumber) el[@"number"] = @(next++);
-        }
-        self.selectedIndex = -1;
-        self.cacheDirty = YES;
-        [self.overlay setNeedsDisplay];
-        [self syncDeleteVisibility];
-        return;
-    }
-    // v5.38: text/rect/arrow/blur/spotlight/highlight double-tap -> panel.
+    // v5.59: every mark type (numbers included) double-taps into
+    // the same edit panel. Deleting is the delete circle / panel
+    // flow only -- double-tap never deletes.
     [self openEditPanelAtPoint:point];
 }
 
@@ -2153,6 +2294,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    self.inLayout = YES;
     CGRect b = self.view.bounds;
     UIEdgeInsets safe = self.view.safeAreaInsets;
     self.scrollView.frame = b;
@@ -2180,19 +2322,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
     self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
     self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
-    // context row
-    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
-    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
-    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
-    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
-    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
-    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
-    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
-    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
-    CGFloat dotX = bw - 16 - 4 * 36;
-    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
-        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
-    }
+    // v5.59: migrated controls (sliders/dots) are laid out only by
+    // layoutOptionsContentsWithWidth:; legacy bottomBar coordinates
+    // must not overwrite their frames every layout pass.
     CGFloat btnW = (bw - 44) / 2;
     [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
     [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
@@ -2240,12 +2372,19 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     CGFloat actionY = self.optionsOpen ? panelY - 8 - 48 : rowY - 56;
     [self layoutActionGlassAtY:actionY];
     if (self.optionsOpen) {
-        [self layoutOptionsContentsWithWidth:panelW];
         if (self.optionsVC &&
             !CGSizeEqualToSize(self.optionsVC.preferredContentSize,
                                CGSizeMake(panelW, panelH))) {
             self.optionsVC.preferredContentSize =
                 CGSizeMake(panelW, panelH);
+        }
+        if (self.optionsVC) {
+            self.optionsVC.popoverPresentationController.sourceRect =
+                [self tmTabSlotRect:[self tmSelectedSlot]];
+            // Content follows the popover's actual width only.
+            [self.optionsVC.view setNeedsLayout];
+        } else {
+            [self layoutOptionsContentsWithWidth:panelW];
         }
     }
 
@@ -2287,6 +2426,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         [self.emptyView viewWithTag:420 + i].frame =
             CGRectMake(40, cy + 110 + i * 72, b.size.width - 80, 56);
     }
+    self.inLayout = NO;
 }
 
 // v5.58: options popover contents layout (frames inside the
@@ -2299,48 +2439,61 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText;
     self.optionsPanel.frame = CGRectMake(0, 0, panelW,
                                          self.optionsPanelHeight);
+    // Editing: input field first row so the keyboard (which lifts
+    // the popover from below) can never cover it.
+    CGFloat dy = editingText ? 48 : 0;
     self.editContentField.hidden = !editingText;
-    self.editContentField.frame = CGRectMake(16, 240, panelW - 32, 40);
+    self.editContentField.frame = CGRectMake(16, 8, panelW - 32, 40);
     CGFloat colorX = isText ? 54 : 16;
+    // Narrow panels: shrink dot step so rows + confirm never overlap.
+    CGFloat step = MIN(40.0, MAX(30.0, (panelW - 54 - 68) / 6.0));
+    if (!isText) step = 40.0;
     self.fontColorLabel.hidden = !isText;
-    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
+    self.fontColorLabel.frame = CGRectMake(16, 14 + dy, 34, 28);
     for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
         self.colorButtons[i].hidden = !hasColor;
-        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
+        self.colorButtons[i].frame = CGRectMake(colorX + i * step, 8 + dy, step, 40);
     }
     self.paletteButton.hidden = !hasColor;
     self.paletteButton.frame = CGRectMake(
-        colorX + self.colorButtons.count * 40, 8, 40, 40);
+        colorX + self.colorButtons.count * step, 8 + dy, step, 40);
     self.bgColorLabel.hidden = !isText;
-    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgColorLabel.frame = CGRectMake(16, 62 + dy, 34, 28);
     self.bgNoneButton.hidden = !isText;
-    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    self.bgNoneButton.frame = CGRectMake(54, 56 + dy, step, 40);
     for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
         self.bgColorButtons[i].hidden = !isText;
         self.bgColorButtons[i].frame =
-            CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
+            CGRectMake(54 + (i + 1) * step, 56 + dy, step, 40);
     }
     self.bgPaletteButton.hidden = !isText;
     self.bgPaletteButton.frame = CGRectMake(
-        54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+        54 + (self.bgColorButtons.count + 1) * step, 56 + dy, step, 40);
     self.strokeColorLabel.hidden = !isText;
-    self.strokeColorLabel.frame = CGRectMake(16, 110, 34, 28);
+    self.strokeColorLabel.frame = CGRectMake(16, 110 + dy, 34, 28);
     self.strokeNoneButton.hidden = !isText;
-    self.strokeNoneButton.frame = CGRectMake(54, 104, 40, 40);
+    self.strokeNoneButton.frame = CGRectMake(54, 104 + dy, step, 40);
     for (NSUInteger i = 0; i < self.strokeColorButtons.count; i++) {
         self.strokeColorButtons[i].hidden = !isText;
         self.strokeColorButtons[i].frame =
-            CGRectMake(54 + (i + 1) * 40, 104, 40, 40);
+            CGRectMake(54 + (i + 1) * step, 104 + dy, step, 40);
     }
     self.strokePaletteButton.hidden = !isText;
     self.strokePaletteButton.frame = CGRectMake(
-        54 + (self.strokeColorButtons.count + 1) * 40, 104, 40, 40);
+        54 + (self.strokeColorButtons.count + 1) * step, 104 + dy, step, 40);
     self.strokeWidthLabel.hidden = !isText;
-    self.strokeWidthLabel.frame = CGRectMake(16, 158, 34, 28);
+    self.strokeWidthLabel.frame = CGRectMake(16, 158 + dy, 34, 28);
     self.strokeWidthSlider.hidden = !isText;
-    self.strokeWidthSlider.frame = CGRectMake(54, 152, panelW - 70, 34);
-    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
-    CGFloat styleY = isText ? 196 : (hasColor ? 60 : 12);
+    self.strokeWidthSlider.frame = CGRectMake(54, 152 + dy, panelW - 70, 34);
+    self.confirmButton.frame = CGRectMake(panelW - 68, 6 + dy, 56, 40);
+    self.sizeControl.hidden = !(self.tool == TMToolBlur);
+    self.alphaSlider.hidden = !(self.tool == TMToolHighlight ||
+                                self.tool == TMToolSpotlight);
+    self.sizeSlider.hidden = !(self.tool == TMToolRect ||
+                               self.tool == TMToolArrow ||
+                               self.tool == TMToolText ||
+                               self.tool == TMToolNumber);
+    CGFloat styleY = (isText ? 196 : (hasColor ? 60 : 12)) + dy;
     self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
     CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
     self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
@@ -2367,29 +2520,44 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 }
 
 - (void)tmSpringActionGlass {
+    if (self.inLayout) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf tmSpringActionGlass];
+        });
+        return;
+    }
     if ([self tmReduceMotion]) {
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
         return;
     }
     CGRect from = self.actionGlassContainer.frame;
+    CGRect undoFrom = self.undoGlass.frame;
+    CGRect deleteFrom = self.deleteGlass.frame;
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
     CGRect to = self.actionGlassContainer.frame;
+    CGRect undoTo = self.undoGlass.frame;
+    CGRect deleteTo = self.deleteGlass.frame;
     self.actionGlassContainer.frame = from;
+    self.undoGlass.frame = undoFrom;
+    self.deleteGlass.frame = deleteFrom;
     [UIView animateWithDuration:0.45 delay:0
          usingSpringWithDamping:0.8 initialSpringVelocity:0
                         options:UIViewAnimationOptionAllowUserInteraction |
                                 UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self.actionGlassContainer.frame = to;
+        self.undoGlass.frame = undoTo;
+        self.deleteGlass.frame = deleteTo;
     } completion:nil];
 }
 
 - (void)centerContent {
     CGSize boundsSize = self.scrollView.bounds.size;
     CGSize contentSize = self.scrollView.contentSize;
-    CGFloat topVisible = self.view.safeAreaInsets.top + 4;
+    CGFloat topVisible = self.view.safeAreaInsets.top + 58; // below native toolbar
     CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
     if (bottomVisible < 100) bottomVisible = boundsSize.height - 84;
     CGFloat availH = MAX(100.0, bottomVisible - topVisible);
@@ -2409,57 +2577,51 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 }
 
 - (CGFloat)visibleHeight {
-    CGFloat topVisible = self.view.safeAreaInsets.top + 4;
+    CGFloat topVisible = self.view.safeAreaInsets.top + 58; // below native toolbar
     CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
     if (bottomVisible < 100) bottomVisible = self.view.bounds.size.height - 84;
     return MAX(100.0, bottomVisible - topVisible);
 }
 
-#pragma mark - Context menu (v5.58 native long-press)
+#pragma mark - Long-press edit (v5.59 unified with double-tap)
 
-// Long-press on an existing mark/highlight: system context menu
-// with Edit / Delete (same capabilities as double-tap panel and
-// the delete circle; nothing new). Empty canvas: no menu, the
-// touch keeps drawing as before. The touch-begin may already
-// have started a drag preview; willDisplay cancels it and
-// suppresses the trailing touch-end so no mark is added/moved.
-- (UIContextMenuConfiguration *)contextMenuInteraction:
-    (UIContextMenuInteraction *)interaction
-    configurationForMenuAtLocation:(CGPoint)location {
-    if (!self.image || self.cropActive) return nil;
-    NSInteger idx = [self elementIndexAtPoint:location ofTypes:nil];
+// Long-press on any mark (element or highlight) opens the same
+// options/edit panel as double-tap -- identical for every tool,
+// numbers included. Blank canvas: nothing happens and the touch
+// keeps drawing (highlight stroke is not rolled back).
+- (void)canvasLongPressed:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateBegan) return;
+    if (!self.image || self.cropActive || self.optionsOpen) return;
+    CGPoint point = [recognizer locationInView:self.overlay];
+    NSInteger idx = [self elementIndexAtPoint:point ofTypes:nil];
     BOOL onHighlight = NO;
-    NSDictionary *markStyle = nil;
     if (idx < 0) {
         for (NSUInteger i = 0; i < self.chars.count; i++) {
             if (!self.marks[@(i)]) continue;
             CGRect r = [self.chars[i][@"rect"] CGRectValue];
             if (CGRectContainsPoint(
                     CGRectInset(r, -r.size.height * 0.2,
-                                -r.size.height * 0.2), location)) {
+                                -r.size.height * 0.2), point)) {
                 onHighlight = YES;
-                markStyle = self.marks[@(i)];
                 break;
             }
         }
     }
-    if (idx < 0 && !onHighlight) return nil;
-    __weak typeof(self) weakSelf = self;
-    return [UIContextMenuConfiguration
-        configurationWithIdentifier:nil
-                    previewProvider:^UIViewController *{
-                        UIImage *preview =
-                            [weakSelf cropPreviewImage];
-                        if (!preview) return nil;
-                        UIViewController *vc =
-                            [[UIViewController alloc] init];
-                        UIImageView *iv = [[UIImageView alloc]
-                            initWithImage:preview];
-                        iv.contentMode = UIViewContentModeScaleAspectFit;
-                        iv.backgroundColor = [UIColor whiteColor];
-                        vc.view = iv;
-                        CGFloat w = 260;
-                        CGFloat h = preview.size.width > 0
-                            ? w * preview.size.height / preview.size.width
-                            : w;
-                        vc.preferredContentSize =
+    if (idx < 0 && !onHighlight) return;
+    self.suppressTouchEnd = YES;
+    [self tmRollbackTouchBegin];
+    [self openEditPanelAtPoint:point];
+}
+
+#pragma mark - Tool UI state
+
+- (void)toolTapped:(UIButton *)sender {
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    [self.editContentField resignFirstResponder];
+    self.tool = (TMTool)(sender.tag - 300);
+    self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
+    // Display-only clamp; toolScales keeps the real (possibly >2.6) scale.
+    self.sizeSlider.value = MIN(self.sizeSlider.maximumValue, [self currentScale]);
+    self.highlightAlpha = MAX(0.12, MIN(0.9, self.highlightAlpha ?: 0.45));
+    self.spotlightAlpha = MAX(0.12, MIN(0.9, self.spotlightAlpha ?: 0.55));

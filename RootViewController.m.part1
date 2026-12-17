@@ -204,7 +204,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 }
 @end
 
-@interface RootViewController () <UIScrollViewDelegate,
+@interface RootViewController () <UIScrollViewDelegate, UITabBarDelegate,
     UIGestureRecognizerDelegate, PHPickerViewControllerDelegate,
     UIColorPickerViewControllerDelegate, UIImagePickerControllerDelegate,
     UINavigationControllerDelegate, TMOverlayDelegate, UITextFieldDelegate>
@@ -228,13 +228,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, strong) UIButton *mainButton;
 @property (nonatomic, strong) UIView *paletteView;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *toolLabels;
-// Tool capsule variant B (8 items incl. crop action, no scrolling).
+// v5.53 original: real system UITabBar (standalone). iOS 26/27
+// renders its own floating Liquid Glass bar + selection lens.
 // Crop is an action, not a TMTool, so the 7 drawing tools and
 // their logic stay untouched.
-@property (nonatomic, strong) UIVisualEffectView *barGlass;
-@property (nonatomic, strong) UIView *barContent;
-@property (nonatomic, strong) UIView *barLens;
-@property (nonatomic, strong) NSMutableArray<UIButton *> *barButtons;
+@property (nonatomic, strong) UITabBar *toolTabBar;
+@property (nonatomic, strong) NSMutableArray<UITabBarItem *> *toolTabItems;
 // v5.54: crop mode
 @property (nonatomic, strong) UIView *cropView;
 @property (nonatomic, strong) UIImageView *cropImageView;
@@ -967,11 +966,11 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         self.toolLabels = orderedLabels;
     }
     self.contextPill.hidden = YES;
-    // Variant B: one-row glass capsule, same footprint as v5.54
-    // (inset 16, height 62, radius 31) but all 8 items visible at
-    // capsuleWidth/8 each, no scrolling. Crop (tag 307) is an
-    // action: tapping it enters crop mode without changing the
-    // tool.
+    // v5.53 original tool bar: real system UITabBar (standalone).
+    // No custom background or appearance overrides: iOS 26/27
+    // renders its own floating Liquid Glass bar + selection lens.
+    // 8 items (7 tools in saved order + crop action far right);
+    // the system shrinks them to fit one row.
     for (UIButton *button in self.toolButtons) {
         [button removeFromSuperview];
         button.hidden = YES;
@@ -980,80 +979,45 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         [label removeFromSuperview];
         label.hidden = YES;
     }
-    self.barGlass = TMMakeGlassView(31);
-    [self.view addSubview:self.barGlass];
-    self.barContent = [[UIView alloc] init];
-    self.barContent.backgroundColor = [UIColor clearColor];
-    [self.barGlass.contentView addSubview:self.barContent];
-    self.barLens = [[UIView alloc] init];
-    self.barLens.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.07];
-    self.barLens.layer.cornerRadius = 25;
-    self.barLens.layer.cornerCurve = kCACornerCurveContinuous;
-    self.barLens.userInteractionEnabled = NO;
-    [self.barContent addSubview:self.barLens];
-    self.barButtons = [NSMutableArray array];
-    NSArray<NSString *> *barTitles = @[@"荧光笔", @"矩形", @"箭头",
-                                       @"文字", @"模糊", @"聚光灯", @"序号"];
-    NSMutableArray<NSNumber *> *barOrder = [NSMutableArray array];
+    self.toolTabBar = [[UITabBar alloc] init];
+    self.toolTabBar.delegate = self;
+    self.toolTabBar.tintColor = [UIColor blackColor];
+    self.toolTabBar.unselectedItemTintColor =
+        [UIColor colorWithWhite:0.45 alpha:1.0];
+    self.toolTabBar.itemPositioning = UITabBarItemPositioningFill;
+    NSArray<NSString *> *toolTitles = @[@"荧光笔", @"矩形", @"箭头",
+                                        @"文字", @"模糊", @"聚光灯", @"序号"];
+    self.toolTabItems = [NSMutableArray array];
     for (UIButton *button in self.toolButtons) {
-        [barOrder addObject:@(button.tag - 300)];
+        NSInteger toolID = button.tag - 300;
+        UIImage *icon = (toolID >= 0 &&
+                         toolID < (NSInteger)self.toolImages.count)
+            ? self.toolImages[toolID] : nil;
+        icon = [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        UITabBarItem *item = [[UITabBarItem alloc]
+            initWithTitle:toolTitles[toolID] image:icon tag:toolID];
+        [self.toolTabItems addObject:item];
+        if (toolID == self.tool) self.toolTabBar.selectedItem = item;
     }
-    [barOrder addObject:@7]; // crop action, far right
-    for (NSNumber *num in barOrder) {
-        NSInteger toolID = num.integerValue;
-        BOOL isCrop = (toolID == 7);
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.tag = 300 + toolID;
-        UIButtonConfiguration *config =
-            [UIButtonConfiguration plainButtonConfiguration];
-        UIImage *icon = nil;
-        if (isCrop) {
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
-                configurationWithPointSize:15 weight:UIImageSymbolWeightRegular];
-            icon = [UIImage systemImageNamed:@"crop" withConfiguration:cfg];
-        } else if (toolID >= 0 && toolID < (NSInteger)self.toolImages.count) {
-            icon = self.toolImages[toolID];
-        }
-        config.image = [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        config.title = isCrop ? @"裁切" : barTitles[toolID];
-        config.imagePlacement = NSDirectionalRectEdgeTop;
-        config.imagePadding = 2;
-        config.contentInsets = NSDirectionalEdgeInsetsMake(7, 0, 5, 0);
-        config.titleLineBreakMode = NSLineBreakByClipping;
-        config.preferredSymbolConfigurationForImage =
-            [UIImageSymbolConfiguration
-                configurationWithPointSize:15
-                                   weight:UIImageSymbolWeightRegular];
-        config.baseForegroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
-        config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
-            NSMutableDictionary *m = [attrs mutableCopy];
-            m[NSFontAttributeName] = [UIFont systemFontOfSize:11
-                                                       weight:UIFontWeightMedium];
-            return m;
-        };
-        button.configuration = config;
-        button.accessibilityLabel = config.title;
-        [button addTarget:self action:@selector(tmBarButtonTapped:)
-            forControlEvents:UIControlEventTouchUpInside];
-        [button addTarget:self action:@selector(toolPressDown:)
-            forControlEvents:UIControlEventTouchDown];
-        [button addTarget:self action:@selector(toolPressUp:)
-            forControlEvents:UIControlEventTouchUpInside |
-                             UIControlEventTouchUpOutside |
-                             UIControlEventTouchCancel];
-        [self.barContent addSubview:button];
-        [self.barButtons addObject:button];
-    }
-    // Double-tap a tool -> options panel (v5.37 behaviour kept).
-    // cancelsTouchesInView = NO so single-tap selection still fires
-    // first, exactly as with the old tab bar.
-    UITapGestureRecognizer *barDoubleTap =
+    // Crop action, far right. Tag 7: outside the TMTool range.
+    UIImage *cropIcon = [[UIImage systemImageNamed:@"crop"]
+        imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UITabBarItem *cropItem = [[UITabBarItem alloc]
+        initWithTitle:@"裁切" image:cropIcon tag:7];
+    [self.toolTabItems addObject:cropItem];
+    self.toolTabBar.items = self.toolTabItems;
+    // Double-tap a tool -> options panel (v5.37). cancelsTouches
+    // InView = NO + simultaneous recognition so the system
+    // lens-drag and single-tap selection keep working; the first
+    // tap selects the tool, the second opens its panel.
+    UITapGestureRecognizer *tabDoubleTap =
         [[UITapGestureRecognizer alloc]
-            initWithTarget:self action:@selector(tmBarDoubleTapped:)];
-    barDoubleTap.numberOfTapsRequired = 2;
-    barDoubleTap.cancelsTouchesInView = NO;
-    barDoubleTap.delegate = self;
-    [self.barContent addGestureRecognizer:barDoubleTap];
+            initWithTarget:self action:@selector(tmTabBarDoubleTapped:)];
+    tabDoubleTap.numberOfTapsRequired = 2;
+    tabDoubleTap.cancelsTouchesInView = NO;
+    tabDoubleTap.delegate = self;
+    [self.toolTabBar addGestureRecognizer:tabDoubleTap];
+    [self.view addSubview:self.toolTabBar];
     for (UIButton *button in self.actionButtons) button.hidden = YES;
     for (UILabel *label in self.actionLabels) label.hidden = YES;
     self.paletteView.hidden = YES;
@@ -1460,121 +1424,83 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self syncDeleteVisibility];
 }
 
-#pragma mark - Tool capsule variant B (one row, shrunk)
+#pragma mark - v5.53 system tab bar (original Liquid Glass)
 
-// Glass capsule footprint unchanged: inset 16, height 62,
-// radius 31, bottom gap 10 above the safe area. rowY (capsule
-// top) drives the options panel and undo/delete circles, same
-// semantics as before.
 - (CGRect)tmCapsuleFrame {
+    // v5.53: system tab bar anchored to the bottom, safe area
+    // included in its height so the system lays items out itself
+    // and renders the floating Liquid Glass capsule inside.
+    CGRect b = self.view.bounds;
+    CGFloat safeBottom = self.view.safeAreaInsets.bottom;
+    CGFloat height = 49 + safeBottom;
+    return CGRectMake(0, b.size.height - height, b.size.width, height);
+}
+
+// Crop-mode ratio capsule: not the tool bar, keeps its own
+// single-row glass frame (inset 16, height 62, bottom gap 10
+// above the safe area), roughly where the system capsule sits.
+- (CGRect)tmRatioCapsuleFrame {
     CGRect b = self.view.bounds;
     CGFloat safeBottom = self.view.safeAreaInsets.bottom;
     CGFloat height = 62;
     return CGRectMake(16, b.size.height - safeBottom - 10 - height,
                       MAX(0, b.size.width - 32), height);
 }
+
 - (CGFloat)tmToolItemWidth {
-    // All 8 items in one row, slightly shrunk: capsule width / 8.
-    return [self tmCapsuleFrame].size.width / 8.0;
+    return self.view.bounds.size.width / 8.0;
 }
 
 - (NSInteger)tmSelectedSlot {
-    for (NSUInteger i = 0; i < self.barButtons.count; i++)
-        if (self.barButtons[i].tag - 300 == self.tool) return (NSInteger)i;
+    for (NSUInteger i = 0; i < self.toolTabItems.count; i++)
+        if (self.toolTabItems[i].tag == self.tool) return (NSInteger)i;
     return 0;
 }
 
-// Lay out the capsule contents for the current bounds. Called from
-// viewDidLayoutSubviews; safe before the bar exists.
-- (void)layoutToolBarCapsule {
-    if (!self.barGlass) return;
-    CGRect capsule = [self tmCapsuleFrame];
-    self.barGlass.frame = capsule;
-    UIView *sheen = [self.barGlass.contentView viewWithTag:999];
-    sheen.frame = CGRectMake(0, 0, capsule.size.width,
-                             capsule.size.height * 0.55);
-    sheen.layer.sublayers.firstObject.frame = sheen.bounds;
-    self.barContent.frame = self.barGlass.bounds;
-    CGFloat itemW = [self tmToolItemWidth];
-    for (NSUInteger i = 0; i < self.barButtons.count; i++) {
-        self.barButtons[i].frame = CGRectMake(itemW * i, 0, itemW,
-                                              capsule.size.height);
-    }
-    [self tmSyncToolBarSelectionAnimated:NO scrollToVisible:NO];
-}
-
-// Lens position + tint sync.
-- (void)tmSyncToolBarSelectionAnimated:(BOOL)animated
-                       scrollToVisible:(BOOL)scrollToVisible {
-    // All 8 items are always visible (no scrolling), so
-    // scrollToVisible is a no-op kept for call-site compatibility.
-    (void)scrollToVisible;
-    if (!self.barGlass) return;
-    CGFloat itemW = [self tmToolItemWidth];
-    if (itemW <= 0) return;
-    NSInteger slot = [self tmSelectedSlot];
-    CGRect lensFrame = CGRectMake(itemW * slot + 4, 6, itemW - 8, 50);
-    if (animated && ![self tmReduceMotion] &&
-        !CGRectIsEmpty(self.barLens.frame) &&
-        !CGRectEqualToRect(self.barLens.frame, lensFrame)) {
-        [UIView animateWithDuration:0.35 delay:0
-             usingSpringWithDamping:0.85 initialSpringVelocity:0
-                            options:UIViewAnimationOptionAllowUserInteraction |
-                                    UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{ self.barLens.frame = lensFrame; }
-                         completion:nil];
-    } else {
-        self.barLens.frame = lensFrame;
-    }
-    for (UIButton *button in self.barButtons) {
-        BOOL selected = (button.tag - 300 == self.tool);
-        UIButtonConfiguration *config = button.configuration;
-        UIColor *color = selected
-            ? [UIColor blackColor]
-            : [UIColor colorWithWhite:0.0 alpha:0.45];
-        if (![config.baseForegroundColor isEqual:color]) {
-            config.baseForegroundColor = color;
-            button.configuration = config;
-        }
-        button.accessibilityTraits = selected
-            ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
-            : UIAccessibilityTraitButton;
-    }
-}
-
-- (void)tmBarButtonTapped:(UIButton *)sender {
-    if (sender.tag == 307) { // crop action, not a tool
-        [self enterCropMode];
+- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
+    if (item.tag == 7) { // crop action, not a tool: never stays selected
+        tabBar.selectedItem = self.toolTabItems[[self tmSelectedSlot]];
+        [self enterCropMode]; // no image -> status hint only
         return;
     }
-    [self toolTapped:sender]; // tag - 300 is the tool, as before
+    for (UIButton *button in self.toolButtons) {
+        if (button.tag - 300 == item.tag) {
+            [self toolTapped:button];
+            return;
+        }
+    }
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:
         (UIGestureRecognizer *)otherGestureRecognizer {
-    return YES; // double-tap must not steal single taps
+    return YES; // never steal the system lens-drag gesture
 }
 
-- (void)tmBarDoubleTapped:(UITapGestureRecognizer *)recognizer {
+- (void)tmTabBarDoubleTapped:(UITapGestureRecognizer *)recognizer {
     if (recognizer.state != UIGestureRecognizerStateEnded) return;
     CGFloat itemW = [self tmToolItemWidth];
     if (itemW <= 0) return;
     NSInteger slot = (NSInteger)floor(
-        [recognizer locationInView:self.barContent].x / itemW);
-    slot = MAX(0, MIN((NSInteger)self.barButtons.count - 1, slot));
-    UIButton *button = self.barButtons[slot];
-    if (button.tag == 307) { // crop: no options panel, just enter
+        [recognizer locationInView:self.toolTabBar].x / itemW);
+    slot = MAX(0, MIN((NSInteger)self.toolTabItems.count - 1, slot));
+    UITabBarItem *item = self.toolTabItems[slot];
+    if (item.tag == 7) { // crop: no options panel, just enter
         [self enterCropMode];
         return;
     }
+    UIButton *button = nil;
+    for (UIButton *candidate in self.toolButtons) {
+        if (candidate.tag - 300 == item.tag) { button = candidate; break; }
+    }
+    if (!button) return;
     [[[UIImpactFeedbackGenerator alloc]
         initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     if (self.optionsOpen && self.tool == button.tag - 300) {
         [self hideOptionsPanel];
         return;
     }
-    [self toolTapped:button];
+    [self toolTapped:button]; // also syncs tabBar.selectedItem
     [self showOptionsPanel];
 }
 
@@ -2288,13 +2214,13 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.statusPill.frame = CGRectMake((b.size.width - 170) / 2, safe.top + 14, 170, 32);
     self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
 
-    // Tool capsule at the bottom; guard against
+    // v5.53: system tab bar at the bottom; guard against
     // unreasonable bounds (early layout / extension form).
     CGRect capsule = [self tmCapsuleFrame];
     CGFloat rowY = capsule.origin.y;
     BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
     if (toolRowSane) {
-        [self layoutToolBarCapsule];
+        self.toolTabBar.frame = capsule;
     }
     if (self.cropActive) [self layoutCropUI];
     // Options panel above the tool row. v5.39: text panel carries
@@ -2355,3 +2281,36 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     self.bgNoneButton.hidden = !isText;
     self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
     for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;
+        self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
+    }
+    self.bgPaletteButton.hidden = !isText;
+    self.bgPaletteButton.frame = CGRectMake(54 + (self.bgColorButtons.count + 1) * 40, 56, 40, 40);
+    // Outline row (text only, v5.39): none / presets / library
+    self.strokeColorLabel.hidden = !isText;
+    self.strokeColorLabel.frame = CGRectMake(16, 110, 34, 28);
+    self.strokeNoneButton.hidden = !isText;
+    self.strokeNoneButton.frame = CGRectMake(54, 104, 40, 40);
+    for (NSUInteger i = 0; i < self.strokeColorButtons.count; i++) {
+        self.strokeColorButtons[i].hidden = !isText;
+        self.strokeColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 104, 40, 40);
+    }
+    self.strokePaletteButton.hidden = !isText;
+    self.strokePaletteButton.frame = CGRectMake(54 + (self.strokeColorButtons.count + 1) * 40, 104, 40, 40);
+    // Outline width row (text only, v5.47)
+    self.strokeWidthLabel.hidden = !isText;
+    self.strokeWidthLabel.frame = CGRectMake(16, 158, 34, 28);
+    self.strokeWidthSlider.hidden = !isText;
+    self.strokeWidthSlider.frame = CGRectMake(54, 152, panelW - 70, 34);
+    self.confirmButton.frame = CGRectMake(panelW - 68, 6, 56, 40);
+    CGFloat styleY = isText ? 196 : (hasColor ? 60 : 12);
+    self.sizeLabel.frame = CGRectMake(16, styleY, 34, 34);
+    CGFloat controlW = hasColor ? panelW - 70 : panelW - 70 - 60;
+    self.sizeSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.alphaSlider.frame = CGRectMake(54, styleY, controlW, 34);
+    self.sizeControl.frame = CGRectMake(54, styleY, controlW, 34);
+
+    BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
+    self.lastLayoutSize = b.size;
+    BOOL atFitZoom = fabs(self.scrollView.zoomScale -
+                          self.scrollView.minimumZoomScale) < 0.001;

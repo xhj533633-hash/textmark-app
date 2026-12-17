@@ -1,3 +1,7 @@
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;
         self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
     }
     self.bgPaletteButton.hidden = !isText;
@@ -68,7 +72,7 @@
     CGSize boundsSize = self.scrollView.bounds.size;
     CGSize contentSize = self.scrollView.contentSize;
     CGFloat topVisible = self.view.safeAreaInsets.top + 4;
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
+    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 158; // two-row capsule top - 24
     if (bottomVisible < 100) bottomVisible = boundsSize.height - 84;
     CGFloat availH = MAX(100.0, bottomVisible - topVisible);
     CGFloat insetX = MAX(0, (boundsSize.width - contentSize.width) / 2);
@@ -88,7 +92,7 @@
 
 - (CGFloat)visibleHeight {
     CGFloat topVisible = self.view.safeAreaInsets.top + 4;
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
+    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 158; // two-row capsule top - 24
     if (bottomVisible < 100) bottomVisible = self.view.bounds.size.height - 84;
     return MAX(100.0, bottomVisible - topVisible);
 }
@@ -1970,7 +1974,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         CGRectMake((b.size.width - 72) / 2, topY, 72, 48);
     self.cropDoneButton.frame =
         CGRectMake(b.size.width - 16 - 72, topY, 72, 48);
-    CGRect capsule = [self tmCapsuleFrame];
+    CGRect capsule = [self tmRatioCapsuleFrame];
     self.cropRatioGlass.frame = capsule;
     UIView *sheen = [self.cropRatioGlass.contentView viewWithTag:999];
     sheen.frame = CGRectMake(0, 0, capsule.size.width,
@@ -2401,34 +2405,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 #pragma mark - Scroll view
 
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
-    if (scrollView != self.scrollView) return nil; // tool capsule
     return self.contentView;
-}
-
-// v5.54: the tool capsule snaps to the nearest item boundary
-// (offset 0 or one item width) when a swipe ends.
-- (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
-                     withVelocity:(CGPoint)velocity
-              targetContentOffset:(inout CGPoint *)targetContentOffset {
-    if (scrollView != self.barScroll) return;
-    CGFloat itemW = [self tmToolItemWidth];
-    CGFloat x = targetContentOffset->x;
-    CGFloat target;
-    if (velocity.x > 0.3) target = itemW;
-    else if (velocity.x < -0.3) target = 0;
-    else target = (x > itemW / 2.0) ? itemW : 0;
-    targetContentOffset->x = target;
-    targetContentOffset->y = 0;
-}
-
-- (void)tmSnapToolBar {
-    CGFloat itemW = [self tmToolItemWidth];
-    CGFloat x = self.barScroll.contentOffset.x;
-    CGFloat target = (x > itemW / 2.0) ? itemW : 0;
-    if (fabs(x - target) > 0.5) {
-        [self.barScroll setContentOffset:CGPointMake(target, 0)
-                                animated:![self tmReduceMotion]];
-    }
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
@@ -2436,15 +2413,6 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
 - (void)scrollViewDidZoom:(UIScrollView *)scrollView {
     if (scrollView == self.scrollView) [self centerContent];
-}
-
-- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
-                  willDecelerate:(BOOL)decelerate {
-    if (scrollView == self.barScroll && !decelerate) [self tmSnapToolBar];
-}
-
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    if (scrollView == self.barScroll) [self tmSnapToolBar];
 }
 
 - (void)scrollViewDidEndZooming:(UIScrollView *)scrollView

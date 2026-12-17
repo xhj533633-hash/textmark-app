@@ -134,7 +134,77 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 }
 @end
 
-@interface RootViewController () <UIScrollViewDelegate, UITabBarDelegate,
+// v5.54: crop overlay -- dims the image outside the crop rect and
+// draws the thirds grid, border and handles. Display coordinates.
+@interface TMCropView : UIView
+@property (nonatomic, assign) CGRect imageRect;
+@property (nonatomic, assign) CGRect cropRect;
+@end
+
+@implementation TMCropView
+- (void)drawRect:(CGRect)rect {
+    if (CGRectIsEmpty(self.imageRect) || CGRectIsEmpty(self.cropRect)) return;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    // Dim outside the crop rect (inside the image only).
+    CGContextSetFillColorWithColor(ctx,
+        [UIColor colorWithWhite:0.0 alpha:0.45].CGColor);
+    CGContextFillRect(ctx, self.imageRect);
+    CGContextClearRect(ctx, self.cropRect);
+    CGRect r = self.cropRect;
+    // Thirds grid.
+    CGContextSetStrokeColorWithColor(ctx,
+        [UIColor colorWithWhite:1.0 alpha:0.65].CGColor);
+    CGContextSetLineWidth(ctx, 1.0);
+    for (NSInteger i = 1; i <= 2; i++) {
+        CGFloat gx = r.origin.x + r.size.width * i / 3.0;
+        CGFloat gy = r.origin.y + r.size.height * i / 3.0;
+        CGContextMoveToPoint(ctx, gx, r.origin.y);
+        CGContextAddLineToPoint(ctx, gx, CGRectGetMaxY(r));
+        CGContextMoveToPoint(ctx, r.origin.x, gy);
+        CGContextAddLineToPoint(ctx, CGRectGetMaxX(r), gy);
+    }
+    CGContextStrokePath(ctx);
+    // Border + handles: dark underlay first so they stay visible on
+    // white images, then white on top.
+    for (NSInteger pass = 0; pass < 2; pass++) {
+        BOOL under = (pass == 0);
+        CGContextSetStrokeColorWithColor(ctx, under
+            ? [UIColor colorWithWhite:0.0 alpha:0.35].CGColor
+            : [UIColor whiteColor].CGColor);
+        CGContextSetLineCap(ctx, kCGLineCapSquare);
+        CGContextSetLineWidth(ctx, under ? 4.0 : 2.0);
+        CGContextStrokeRect(ctx, r);
+        CGContextSetLineWidth(ctx, under ? 7.0 : 4.5);
+        CGFloat L = 20.0; // corner L length
+        CGFloat pts[8][4] = {
+            {r.origin.x, r.origin.y, 1, 1},
+            {CGRectGetMaxX(r), r.origin.y, -1, 1},
+            {r.origin.x, CGRectGetMaxY(r), 1, -1},
+            {CGRectGetMaxX(r), CGRectGetMaxY(r), -1, -1},
+        };
+        for (NSInteger i = 0; i < 4; i++) {
+            CGFloat hx = pts[i][0], hy = pts[i][1];
+            CGFloat sx = pts[i][2], sy = pts[i][3];
+            CGContextMoveToPoint(ctx, hx + sx * L, hy);
+            CGContextAddLineToPoint(ctx, hx, hy);
+            CGContextAddLineToPoint(ctx, hx, hy + sy * L);
+        }
+        // Edge midpoint handles.
+        CGFloat mx = CGRectGetMidX(r), my = CGRectGetMidY(r), E = 13.0;
+        CGContextMoveToPoint(ctx, mx - E, r.origin.y);
+        CGContextAddLineToPoint(ctx, mx + E, r.origin.y);
+        CGContextMoveToPoint(ctx, mx - E, CGRectGetMaxY(r));
+        CGContextAddLineToPoint(ctx, mx + E, CGRectGetMaxY(r));
+        CGContextMoveToPoint(ctx, r.origin.x, my - E);
+        CGContextAddLineToPoint(ctx, r.origin.x, my + E);
+        CGContextMoveToPoint(ctx, CGRectGetMaxX(r), my - E);
+        CGContextAddLineToPoint(ctx, CGRectGetMaxX(r), my + E);
+        CGContextStrokePath(ctx);
+    }
+}
+@end
+
+@interface RootViewController () <UIScrollViewDelegate,
     UIGestureRecognizerDelegate, PHPickerViewControllerDelegate,
     UIColorPickerViewControllerDelegate, UIImagePickerControllerDelegate,
     UINavigationControllerDelegate, TMOverlayDelegate, UITextFieldDelegate>
@@ -158,8 +228,31 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
 @property (nonatomic, strong) UIButton *mainButton;
 @property (nonatomic, strong) UIView *paletteView;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *toolLabels;
-@property (nonatomic, strong) UITabBar *toolTabBar; // v5.36 system tab bar
-@property (nonatomic, strong) NSMutableArray<UITabBarItem *> *toolTabItems;
+// v5.54: scrollable glass tool capsule (8 items incl. crop action;
+// the system UITabBar cannot scroll). Crop is an action, not a
+// TMTool, so the 7 drawing tools and their logic stay untouched.
+@property (nonatomic, strong) UIVisualEffectView *barGlass;
+@property (nonatomic, strong) UIScrollView *barScroll;
+@property (nonatomic, strong) UIView *barLens;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *barButtons;
+// v5.54: crop mode
+@property (nonatomic, strong) UIView *cropView;
+@property (nonatomic, strong) UIImageView *cropImageView;
+@property (nonatomic, strong) TMCropView *cropOverlay;
+@property (nonatomic, strong) UIButton *cropCancelButton;
+@property (nonatomic, strong) UIButton *cropResetButton;
+@property (nonatomic, strong) UIButton *cropDoneButton;
+@property (nonatomic, strong) UIVisualEffectView *cropRatioGlass;
+@property (nonatomic, strong) UIView *cropRatioLens;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *cropRatioButtons;
+@property (nonatomic, assign) BOOL cropActive;
+@property (nonatomic, assign) CGRect cropRectNorm; // 0-1 relative to image
+@property (nonatomic, assign) CGRect cropImageRect; // display coords
+@property (nonatomic, assign) CGFloat cropAspect; // 0 = free
+@property (nonatomic, assign) NSInteger cropRatioIndex;
+@property (nonatomic, assign) NSInteger cropDragMode; // 0 none 1 move 2-5 corners 6-9 edges
+@property (nonatomic, assign) CGPoint cropDragStartPoint;
+@property (nonatomic, assign) CGRect cropDragStartRect; // display coords
 @property (nonatomic, strong) NSMutableArray<UIButton *> *actionButtons;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *actionLabels;
 @property (nonatomic, strong) NSMutableArray<UIImage *> *toolImages;
@@ -362,6 +455,7 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self buildCollapseControls];
     [self buildFloatingUI];
     [self buildEmptyView];
+    [self buildCropUI]; // v5.54, hidden until crop is tapped
     [self refreshToolUI];
     [self syncColorDots];
     [self syncColorButton];
@@ -873,13 +967,12 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         self.toolLabels = orderedLabels;
     }
     self.contextPill.hidden = YES;
-    // v5.33: floating glass capsule, 64 high (HIG tab bar floats above
-    // content on Liquid Glass); radius = half height.
-    // v5.36: real system UITabBar (standalone). No custom background
-    // or appearance overrides: iOS 26/27 renders its own floating
-    // Liquid Glass bar + selection lens. 7 items in saved tool order.
-    // Drag-reorder is dropped (conflicts with the system lens-drag
-    // gesture); order stays as last saved / default.
+    // v5.54: scrollable glass capsule. Same footprint the preview
+    // promised: inset 16, height 62, radius 31. 8 items (7 tools in
+    // saved order + crop at the far right), each item exactly
+    // capsuleWidth/7 wide -- the same size as before -- so the row
+    // scrolls by precisely one item. Crop (tag 307) is an action:
+    // tapping it enters crop mode without changing the tool.
     for (UIButton *button in self.toolButtons) {
         [button removeFromSuperview];
         button.hidden = YES;
@@ -888,39 +981,82 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
         [label removeFromSuperview];
         label.hidden = YES;
     }
-    self.toolTabBar = [[UITabBar alloc] init];
-    self.toolTabBar.delegate = self;
-    self.toolTabBar.tintColor = [UIColor blackColor];
-    self.toolTabBar.unselectedItemTintColor =
-        [UIColor colorWithWhite:0.45 alpha:1.0];
-    self.toolTabBar.itemPositioning = UITabBarItemPositioningFill;
-    NSArray<NSString *> *toolTitles = @[@"荧光笔", @"矩形", @"箭头",
-                                        @"文字", @"模糊", @"聚光灯", @"序号"];
-    self.toolTabItems = [NSMutableArray array];
+    self.barGlass = TMMakeGlassView(31);
+    [self.view addSubview:self.barGlass];
+    self.barScroll = [[UIScrollView alloc] init];
+    self.barScroll.delegate = self;
+    self.barScroll.showsHorizontalScrollIndicator = NO;
+    self.barScroll.showsVerticalScrollIndicator = NO;
+    self.barScroll.alwaysBounceHorizontal = YES;
+    self.barScroll.decelerationRate = UIScrollViewDecelerationRateFast;
+    self.barScroll.delaysContentTouches = NO;
+    self.barScroll.canCancelContentTouches = YES;
+    self.barScroll.backgroundColor = [UIColor clearColor];
+    [self.barGlass.contentView addSubview:self.barScroll];
+    self.barLens = [[UIView alloc] init];
+    self.barLens.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.07];
+    self.barLens.layer.cornerRadius = 25;
+    self.barLens.layer.cornerCurve = kCACornerCurveContinuous;
+    self.barLens.userInteractionEnabled = NO;
+    [self.barScroll addSubview:self.barLens];
+    self.barButtons = [NSMutableArray array];
+    NSArray<NSString *> *barTitles = @[@"荧光笔", @"矩形", @"箭头",
+                                       @"文字", @"模糊", @"聚光灯", @"序号"];
+    NSMutableArray<NSNumber *> *barOrder = [NSMutableArray array];
     for (UIButton *button in self.toolButtons) {
-        NSInteger toolID = button.tag - 300;
-        UIImage *icon = (toolID >= 0 &&
-                         toolID < (NSInteger)self.toolImages.count)
-            ? self.toolImages[toolID] : nil;
-        icon = [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        UITabBarItem *item = [[UITabBarItem alloc]
-            initWithTitle:toolTitles[toolID] image:icon tag:toolID];
-        [self.toolTabItems addObject:item];
-        if (toolID == self.tool) self.toolTabBar.selectedItem = item;
+        [barOrder addObject:@(button.tag - 300)];
     }
-    self.toolTabBar.items = self.toolTabItems;
-    // v5.37: double-tap a tool -> options panel (was long-press).
-    // cancelsTouchesInView = NO + simultaneous recognition so the
-    // system lens-drag and single-tap selection keep working; the
-    // first tap selects the tool, the second opens its panel.
-    UITapGestureRecognizer *tabDoubleTap =
+    [barOrder addObject:@7]; // crop action, far right
+    for (NSNumber *num in barOrder) {
+        NSInteger toolID = num.integerValue;
+        BOOL isCrop = (toolID == 7);
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = 300 + toolID;
+        UIButtonConfiguration *config =
+            [UIButtonConfiguration plainButtonConfiguration];
+        UIImage *icon = nil;
+        if (isCrop) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+                configurationWithPointSize:17 weight:UIImageSymbolWeightRegular];
+            icon = [UIImage systemImageNamed:@"crop" withConfiguration:cfg];
+        } else if (toolID >= 0 && toolID < (NSInteger)self.toolImages.count) {
+            icon = self.toolImages[toolID];
+        }
+        config.image = [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        config.title = isCrop ? @"裁切" : barTitles[toolID];
+        config.imagePlacement = NSDirectionalRectEdgeTop;
+        config.imagePadding = 2;
+        config.contentInsets = NSDirectionalEdgeInsetsMake(7, 2, 5, 2);
+        config.baseForegroundColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+        config.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
+            NSMutableDictionary *m = [attrs mutableCopy];
+            m[NSFontAttributeName] = [UIFont systemFontOfSize:11
+                                                       weight:UIFontWeightMedium];
+            return m;
+        };
+        button.configuration = config;
+        button.accessibilityLabel = config.title;
+        [button addTarget:self action:@selector(tmBarButtonTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
+        [button addTarget:self action:@selector(toolPressDown:)
+            forControlEvents:UIControlEventTouchDown];
+        [button addTarget:self action:@selector(toolPressUp:)
+            forControlEvents:UIControlEventTouchUpInside |
+                             UIControlEventTouchUpOutside |
+                             UIControlEventTouchCancel];
+        [self.barScroll addSubview:button];
+        [self.barButtons addObject:button];
+    }
+    // Double-tap a tool -> options panel (v5.37 behaviour kept).
+    // cancelsTouchesInView = NO so single-tap selection still fires
+    // first, exactly as with the old tab bar.
+    UITapGestureRecognizer *barDoubleTap =
         [[UITapGestureRecognizer alloc]
-            initWithTarget:self action:@selector(tmTabBarDoubleTapped:)];
-    tabDoubleTap.numberOfTapsRequired = 2;
-    tabDoubleTap.cancelsTouchesInView = NO;
-    tabDoubleTap.delegate = self;
-    [self.toolTabBar addGestureRecognizer:tabDoubleTap];
-    [self.view addSubview:self.toolTabBar];
+            initWithTarget:self action:@selector(tmBarDoubleTapped:)];
+    barDoubleTap.numberOfTapsRequired = 2;
+    barDoubleTap.cancelsTouchesInView = NO;
+    barDoubleTap.delegate = self;
+    [self.barScroll addGestureRecognizer:barDoubleTap];
     for (UIButton *button in self.actionButtons) button.hidden = YES;
     for (UILabel *label in self.actionLabels) label.hidden = YES;
     self.paletteView.hidden = YES;
@@ -1327,60 +1463,144 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
     [self syncDeleteVisibility];
 }
 
-#pragma mark - v5.32 floating capsule geometry
+#pragma mark - v5.54 scrollable tool capsule
 
-// One floating glass capsule holding all 7 tools (icon over label),
-// selected tool gets a light-gray inner pill. No per-tool rings.
+// Glass capsule footprint: inset 16, height 62, bottom gap 10 above
+// the safe area. rowY (capsule top) drives the options panel and
+// undo/delete circles, same semantics as the old tab bar.
 - (CGRect)tmCapsuleFrame {
-    // v5.36: system tab bar anchored to the bottom, safe area included
-    // in its height so the system lays items out itself.
     CGRect b = self.view.bounds;
     CGFloat safeBottom = self.view.safeAreaInsets.bottom;
-    CGFloat height = 49 + safeBottom;
-    return CGRectMake(0, b.size.height - height, b.size.width, height);
+    CGFloat height = 62;
+    return CGRectMake(16, b.size.height - safeBottom - 10 - height,
+                      MAX(0, b.size.width - 32), height);
 }
 - (CGFloat)tmToolItemWidth {
-    return self.view.bounds.size.width
-        / MAX(1, (NSInteger)self.toolButtons.count);
+    // Each item keeps its pre-crop size: capsule width / 7.
+    return [self tmCapsuleFrame].size.width / 7.0;
 }
 
 - (NSInteger)tmSelectedSlot {
-    for (NSUInteger i = 0; i < self.toolButtons.count; i++)
-        if (self.toolButtons[i].tag - 300 == self.tool) return (NSInteger)i;
+    for (NSUInteger i = 0; i < self.barButtons.count; i++)
+        if (self.barButtons[i].tag - 300 == self.tool) return (NSInteger)i;
     return 0;
 }
-#pragma mark - v5.36 system tab bar
 
-- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
-    for (UIButton *button in self.toolButtons) {
-        if (button.tag - 300 == item.tag) {
-            [self toolTapped:button];
-            return;
+// Lay out the capsule contents for the current bounds. Called from
+// viewDidLayoutSubviews; safe before the bar exists.
+- (void)layoutToolBarCapsule {
+    if (!self.barGlass) return;
+    CGRect capsule = [self tmCapsuleFrame];
+    self.barGlass.frame = capsule;
+    UIView *sheen = [self.barGlass.contentView viewWithTag:999];
+    sheen.frame = CGRectMake(0, 0, capsule.size.width,
+                             capsule.size.height * 0.55);
+    sheen.layer.sublayers.firstObject.frame = sheen.bounds;
+    self.barScroll.frame = self.barGlass.bounds;
+    CGFloat itemW = [self tmToolItemWidth];
+    self.barScroll.contentSize = CGSizeMake(itemW * self.barButtons.count,
+                                            capsule.size.height);
+    for (NSUInteger i = 0; i < self.barButtons.count; i++) {
+        self.barButtons[i].frame = CGRectMake(itemW * i, 0, itemW,
+                                              capsule.size.height);
+    }
+    // Keep the scroll offset within the one-item travel.
+    CGFloat maxOff = MAX(0, itemW * ((NSInteger)self.barButtons.count - 7));
+    CGPoint off = self.barScroll.contentOffset;
+    off.x = MAX(0, MIN(maxOff, off.x));
+    off.y = 0;
+    if (!CGPointEqualToPoint(off, self.barScroll.contentOffset)) {
+        self.barScroll.contentOffset = off;
+    }
+    [self tmSyncToolBarSelectionAnimated:NO scrollToVisible:NO];
+}
+
+// Lens position + tint sync. Programmatic tool switches also scroll
+// the selected item into view when needed.
+- (void)tmSyncToolBarSelectionAnimated:(BOOL)animated
+                       scrollToVisible:(BOOL)scrollToVisible {
+    if (!self.barGlass) return;
+    CGFloat itemW = [self tmToolItemWidth];
+    if (itemW <= 0) return;
+    NSInteger slot = [self tmSelectedSlot];
+    CGRect lensFrame = CGRectMake(itemW * slot + 4, 6, itemW - 8, 50);
+    if (animated && ![self tmReduceMotion] &&
+        !CGRectIsEmpty(self.barLens.frame) &&
+        !CGRectEqualToRect(self.barLens.frame, lensFrame)) {
+        [UIView animateWithDuration:0.35 delay:0
+             usingSpringWithDamping:0.85 initialSpringVelocity:0
+                            options:UIViewAnimationOptionAllowUserInteraction |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{ self.barLens.frame = lensFrame; }
+                         completion:nil];
+    } else {
+        self.barLens.frame = lensFrame;
+    }
+    for (UIButton *button in self.barButtons) {
+        BOOL selected = (button.tag - 300 == self.tool);
+        UIButtonConfiguration *config = button.configuration;
+        UIColor *color = selected
+            ? [UIColor blackColor]
+            : [UIColor colorWithWhite:0.0 alpha:0.45];
+        if (![config.baseForegroundColor isEqual:color]) {
+            config.baseForegroundColor = color;
+            button.configuration = config;
+        }
+        button.accessibilityTraits = selected
+            ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
+            : UIAccessibilityTraitButton;
+    }
+    if (scrollToVisible) {
+        CGFloat off = self.barScroll.contentOffset.x;
+        CGFloat capsuleW = [self tmCapsuleFrame].size.width;
+        CGFloat target = off;
+        if (itemW * slot < off) target = itemW * slot;
+        else if (itemW * (slot + 1) > off + capsuleW) {
+            target = itemW * (slot + 1) - capsuleW;
+        }
+        CGFloat maxOff = MAX(0, itemW * ((NSInteger)self.barButtons.count - 7));
+        target = MAX(0, MIN(maxOff, target));
+        if (fabs(target - off) > 0.5) {
+            [self.barScroll setContentOffset:CGPointMake(target, 0)
+                                    animated:![self tmReduceMotion]];
         }
     }
+}
+
+- (void)tmBarButtonTapped:(UIButton *)sender {
+    if (sender.tag == 307) { // crop action, not a tool
+        [self enterCropMode];
+        return;
+    }
+    [self toolTapped:sender]; // tag - 300 is the tool, as before
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:
         (UIGestureRecognizer *)otherGestureRecognizer {
-    return YES; // never steal the system lens-drag gesture
+    return YES; // double-tap must not steal taps or bar scrolling
 }
 
-- (void)tmTabBarDoubleTapped:(UITapGestureRecognizer *)recognizer {
+- (void)tmBarDoubleTapped:(UITapGestureRecognizer *)recognizer {
     if (recognizer.state != UIGestureRecognizerStateEnded) return;
     CGFloat itemW = [self tmToolItemWidth];
     if (itemW <= 0) return;
+    // locationInView: on a scroll view is in content coordinates.
     NSInteger slot = (NSInteger)floor(
-        [recognizer locationInView:self.toolTabBar].x / itemW);
-    slot = MAX(0, MIN((NSInteger)self.toolButtons.count - 1, slot));
-    UIButton *button = self.toolButtons[slot];
+        [recognizer locationInView:self.barScroll].x / itemW);
+    slot = MAX(0, MIN((NSInteger)self.barButtons.count - 1, slot));
+    UIButton *button = self.barButtons[slot];
+    if (button.tag == 307) { // crop: no options panel, just enter
+        [self enterCropMode];
+        return;
+    }
     [[[UIImpactFeedbackGenerator alloc]
         initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     if (self.optionsOpen && self.tool == button.tag - 300) {
         [self hideOptionsPanel];
         return;
     }
-    [self toolTapped:button]; // also syncs tabBar.selectedItem
+    [self toolTapped:button];
     [self showOptionsPanel];
 }
 
@@ -2019,3 +2239,146 @@ static UIVisualEffectView *TMMakeGlassView(CGFloat cornerRadius) {
             [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         }
         button.tag = 420 + (NSInteger)i;
+        [glass.contentView addSubview:button];
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.scrollView.frame = b;
+
+    CGFloat topY = safe.top + 6;
+    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
+    UIView *bar = self.topBar.contentView;
+    CGFloat barW = b.size.width - 28;
+    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
+    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
+    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
+    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
+    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
+
+    CGFloat bottomH = 166;
+    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
+                                      b.size.width - 28, bottomH);
+    UIView *bb = self.bottomBar.contentView;
+    CGFloat bw = bb.bounds.size.width;
+    // v5.28: tool buttons were reparented to self.view long ago; the legacy
+    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
+    // became y=8 on screen). During a long-press drag the floating layout
+    // below skipped the dragged button, so it stayed at the top and then
+    // animated back down on release -- the "falls from above" bug.
+    self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
+    self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
+    self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
+    self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
+    // context row
+    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
+    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
+    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
+    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
+    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
+    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
+    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
+    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
+    CGFloat dotX = bw - 16 - 4 * 36;
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
+    }
+    self.paletteButton.frame = CGRectMake(dotX + 3 * 36, 74, 36, 40);
+    CGFloat btnW = (bw - 44) / 2;
+    [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
+    [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
+
+    [self centerContent];
+
+    [self syncUndoVisibility]; // catches direct undoStack removals
+    [self syncDeleteVisibility];
+    CGFloat safeBottom = safe.bottom;
+    self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
+    [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
+
+    // Floating UI layout
+    for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
+                                        self.undoGlass, self.deleteGlass, self.optionsPanel]) {
+        UIView *sheen = [glass.contentView viewWithTag:999];
+        sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
+                                 glass.bounds.size.height * 0.55);
+        sheen.layer.sublayers.firstObject.frame = sheen.bounds;
+    }
+    self.closeGlass.frame = CGRectMake(16, safe.top + 6, 48, 48);
+    [self.closeGlass.contentView viewWithTag:601].frame = self.closeGlass.bounds;
+    self.shareGlass.frame = CGRectMake(b.size.width - 64, safe.top + 6, 48, 48);
+    [self.shareGlass.contentView viewWithTag:602].frame = self.shareGlass.bounds;
+    self.statusPill.frame = CGRectMake((b.size.width - 170) / 2, safe.top + 14, 170, 32);
+    self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
+
+    // v5.54: scrollable tool capsule at the bottom; guard against
+    // unreasonable bounds (early layout / extension form).
+    CGRect capsule = [self tmCapsuleFrame];
+    CGFloat rowY = capsule.origin.y;
+    BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
+    if (toolRowSane) {
+        [self layoutToolBarCapsule];
+    }
+    if (self.cropActive) [self layoutCropUI];
+    // Options panel above the tool row. v5.39: text panel carries
+    // 字色/底色/描边 rows + size slider; editing an existing text
+    // element adds the in-panel content field row.
+    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
+    BOOL isText = (self.tool == TMToolText);
+    BOOL editingText = isText && self.selectedIndex >= 0 &&
+        self.selectedIndex < (NSInteger)self.elements.count &&
+        [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText;
+    CGFloat panelW = b.size.width - 16;
+    // v5.47: +44 for the outline-width row in the text panel.
+    CGFloat panelH = hasColor ? (isText ? (editingText ? 292 : 240) : 112) : 60;
+    // v5.39/v5.46: while the keyboard is up the panel bottom sits
+    // 8pt above the keyboard top. The notification frame alone
+    // under-reports third-party keyboards (toolbar row excluded,
+    // extension sheet offset), leaving the content field covered;
+    // keyboardLayoutGuide tracks the real top in view coordinates,
+    // so take whichever top is higher.
+    CGFloat panelY = rowY - panelH - 12;
+    if (self.keyboardHeight > 0) {
+        CGFloat kbTop = b.size.height - self.keyboardHeight;
+        if (@available(iOS 15.0, *)) {
+            CGRect guide = self.view.keyboardLayoutGuide.layoutFrame;
+            if (guide.size.height > 0) kbTop = MIN(kbTop, guide.origin.y);
+        }
+        panelY = MIN(panelY, kbTop - panelH - 8);
+        panelY = MAX(panelY, 8);
+    }
+    self.optionsPanel.frame = CGRectMake(8, panelY, panelW, panelH);
+    self.editContentField.hidden = !editingText;
+    self.editContentField.frame = CGRectMake(16, 240, panelW - 32, 40);
+
+    // Undo above the tab bar's right end; v5.38: while the options
+    // panel is open both circles sit above the panel (8pt gap) so
+    // they never overlap it, whatever the panel height.
+    CGFloat actionY = self.optionsOpen
+        ? panelY - 8 - 48
+        : rowY - 56;
+    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, actionY, 48, 48);
+    self.undoPillButton.frame = self.undoGlass.bounds;
+    // v5.37: delete left of undo, undo position unchanged.
+    self.deleteGlass.frame = CGRectMake(b.size.width - 16 - 48 - 8 - 48,
+                                        actionY, 48, 48);
+    self.deleteButton.frame = self.deleteGlass.bounds;
+    CGFloat colorX = isText ? 54 : 16;
+    self.fontColorLabel.hidden = !isText;
+    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
+    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
+        self.colorButtons[i].hidden = !hasColor;
+        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
+    }
+    self.paletteButton.hidden = !hasColor;
+    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
+    // Background row (text only): none / white / black / yellow / library
+    self.bgColorLabel.hidden = !isText;
+    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
+    self.bgNoneButton.hidden = !isText;
+    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
+    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
+        self.bgColorButtons[i].hidden = !isText;

@@ -1,145 +1,3 @@
-        [glass.contentView addSubview:button];
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGRect b = self.view.bounds;
-    UIEdgeInsets safe = self.view.safeAreaInsets;
-    self.scrollView.frame = b;
-
-    CGFloat topY = safe.top + 6;
-    self.topBar.frame = CGRectMake(14, topY, b.size.width - 28, 52);
-    UIView *bar = self.topBar.contentView;
-    CGFloat barW = b.size.width - 28;
-    [bar viewWithTag:201].frame = CGRectMake(8, 4, 52, 44);
-    [bar viewWithTag:203].frame = CGRectMake(barW - 60, 4, 52, 44);
-    [bar viewWithTag:202].frame = CGRectMake(barW - 120, 4, 54, 44);
-    [bar viewWithTag:206].frame = CGRectMake(barW - 180, 4, 52, 44);
-    self.statusLabel.frame = CGRectMake(64, 4, barW - 248, 44);
-
-    CGFloat bottomH = 166;
-    self.bottomBar.frame = CGRectMake(14, b.size.height - safe.bottom - bottomH - 8,
-                                      b.size.width - 28, bottomH);
-    UIView *bb = self.bottomBar.contentView;
-    CGFloat bw = bb.bounds.size.width;
-    // v5.28: tool buttons were reparented to self.view long ago; the legacy
-    // bottomBar layout must NOT write their frames (y=8 in bar coordinates
-    // became y=8 on screen). During a long-press drag the floating layout
-    // below skipped the dragged button, so it stayed at the top and then
-    // animated back down on release -- the "falls from above" bug.
-    self.divider1.frame = CGRectMake(16, 70, bw - 32, 0.5);
-    self.divider2.frame = CGRectMake(16, 118, bw - 32, 0.5);
-    self.bottomHighlight.frame = CGRectMake(24, 0.5, bw - 48, 14);
-    self.topHighlight.frame = CGRectMake(24, 0.5, self.topBar.bounds.size.width - 48, 12);
-    // context row
-    self.modeControl.frame = CGRectMake(16, 77, 118, 34);
-    self.sizeControl.frame = CGRectMake(16, 77, 130, 34);
-    self.hintLabel.frame = CGRectMake(16, 77, bw - 32, 34);
-    self.sizeLabel.frame = CGRectMake(16, 77, 30, 34);
-    self.sizeSlider.frame = CGRectMake(48, 77, bw - 48 - 4 * 36 - 28, 34);
-    self.alphaLabel.frame = CGRectMake(140, 77, 30, 34);
-    self.alphaSlider.frame = CGRectMake(172, 77, bw - 172 - 4 * 36 - 28, 34);
-    self.collapseButton.frame = CGRectMake(bw - 48, 4, 44, 44);
-    CGFloat dotX = bw - 16 - 4 * 36;
-    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
-        self.colorButtons[i].frame = CGRectMake(dotX + i * 36, 74, 36, 40);
-    }
-    self.paletteButton.frame = CGRectMake(dotX + 3 * 36, 74, 36, 40);
-    CGFloat btnW = (bw - 44) / 2;
-    [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
-    [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
-
-    [self centerContent];
-
-    [self syncUndoVisibility]; // catches direct undoStack removals
-    [self syncDeleteVisibility];
-    CGFloat safeBottom = safe.bottom;
-    self.expandPill.frame = CGRectMake(b.size.width - 72, b.size.height - safeBottom - 64, 56, 48);
-    [self.expandPill.contentView viewWithTag:501].frame = self.expandPill.bounds;
-
-    // Floating UI layout
-    for (UIVisualEffectView *glass in @[self.closeGlass, self.shareGlass,
-                                        self.undoGlass, self.deleteGlass, self.optionsPanel]) {
-        UIView *sheen = [glass.contentView viewWithTag:999];
-        sheen.frame = CGRectMake(0, 0, glass.bounds.size.width,
-                                 glass.bounds.size.height * 0.55);
-        sheen.layer.sublayers.firstObject.frame = sheen.bounds;
-    }
-    self.closeGlass.frame = CGRectMake(16, safe.top + 6, 48, 48);
-    [self.closeGlass.contentView viewWithTag:601].frame = self.closeGlass.bounds;
-    self.shareGlass.frame = CGRectMake(b.size.width - 64, safe.top + 6, 48, 48);
-    [self.shareGlass.contentView viewWithTag:602].frame = self.shareGlass.bounds;
-    self.statusPill.frame = CGRectMake((b.size.width - 170) / 2, safe.top + 14, 170, 32);
-    self.statusLabel.frame = CGRectMake(8, 0, 154, 32);
-
-    // v5.36: system tab bar at the bottom; guard against unreasonable
-    // bounds (early layout / extension form) writing it off-screen.
-    CGRect capsule = [self tmCapsuleFrame];
-    CGFloat rowY = capsule.origin.y;
-    BOOL toolRowSane = b.size.height >= 300 && b.size.width >= 200 && rowY > 100;
-    if (toolRowSane) {
-        self.toolTabBar.frame = capsule;
-    }
-    // Options panel above the tool row. v5.39: text panel carries
-    // 字色/底色/描边 rows + size slider; editing an existing text
-    // element adds the in-panel content field row.
-    BOOL hasColor = !(self.tool == TMToolBlur || self.tool == TMToolSpotlight);
-    BOOL isText = (self.tool == TMToolText);
-    BOOL editingText = isText && self.selectedIndex >= 0 &&
-        self.selectedIndex < (NSInteger)self.elements.count &&
-        [self.elements[self.selectedIndex][@"type"] integerValue] == TMToolText;
-    CGFloat panelW = b.size.width - 16;
-    // v5.47: +44 for the outline-width row in the text panel.
-    CGFloat panelH = hasColor ? (isText ? (editingText ? 292 : 240) : 112) : 60;
-    // v5.39/v5.46: while the keyboard is up the panel bottom sits
-    // 8pt above the keyboard top. The notification frame alone
-    // under-reports third-party keyboards (toolbar row excluded,
-    // extension sheet offset), leaving the content field covered;
-    // keyboardLayoutGuide tracks the real top in view coordinates,
-    // so take whichever top is higher.
-    CGFloat panelY = rowY - panelH - 12;
-    if (self.keyboardHeight > 0) {
-        CGFloat kbTop = b.size.height - self.keyboardHeight;
-        if (@available(iOS 15.0, *)) {
-            CGRect guide = self.view.keyboardLayoutGuide.layoutFrame;
-            if (guide.size.height > 0) kbTop = MIN(kbTop, guide.origin.y);
-        }
-        panelY = MIN(panelY, kbTop - panelH - 8);
-        panelY = MAX(panelY, 8);
-    }
-    self.optionsPanel.frame = CGRectMake(8, panelY, panelW, panelH);
-    self.editContentField.hidden = !editingText;
-    self.editContentField.frame = CGRectMake(16, 240, panelW - 32, 40);
-
-    // Undo above the tab bar's right end; v5.38: while the options
-    // panel is open both circles sit above the panel (8pt gap) so
-    // they never overlap it, whatever the panel height.
-    CGFloat actionY = self.optionsOpen
-        ? panelY - 8 - 48
-        : rowY - 56;
-    self.undoGlass.frame = CGRectMake(b.size.width - 16 - 48, actionY, 48, 48);
-    self.undoPillButton.frame = self.undoGlass.bounds;
-    // v5.37: delete left of undo, undo position unchanged.
-    self.deleteGlass.frame = CGRectMake(b.size.width - 16 - 48 - 8 - 48,
-                                        actionY, 48, 48);
-    self.deleteButton.frame = self.deleteGlass.bounds;
-    CGFloat colorX = isText ? 54 : 16;
-    self.fontColorLabel.hidden = !isText;
-    self.fontColorLabel.frame = CGRectMake(16, 14, 34, 28);
-    for (NSUInteger i = 0; i < self.colorButtons.count; i++) {
-        self.colorButtons[i].hidden = !hasColor;
-        self.colorButtons[i].frame = CGRectMake(colorX + i * 40, 8, 40, 40);
-    }
-    self.paletteButton.hidden = !hasColor;
-    self.paletteButton.frame = CGRectMake(colorX + self.colorButtons.count * 40, 8, 40, 40);
-    // Background row (text only): none / white / black / yellow / library
-    self.bgColorLabel.hidden = !isText;
-    self.bgColorLabel.frame = CGRectMake(16, 62, 34, 28);
-    self.bgNoneButton.hidden = !isText;
-    self.bgNoneButton.frame = CGRectMake(54, 56, 40, 40);
-    for (NSUInteger i = 0; i < self.bgColorButtons.count; i++) {
-        self.bgColorButtons[i].hidden = !isText;
         self.bgColorButtons[i].frame = CGRectMake(54 + (i + 1) * 40, 56, 40, 40);
     }
     self.bgPaletteButton.hidden = !isText;
@@ -273,14 +131,9 @@
 }
 
 - (void)refreshToolUI {
-    // v5.36: keep the system tab bar selection in sync with every
-    // programmatic tool switch (long-press mark, panel, etc.).
-    for (UITabBarItem *item in self.toolTabItems) {
-        if (item.tag == self.tool &&
-            self.toolTabBar.selectedItem != item) {
-            self.toolTabBar.selectedItem = item;
-        }
-    }
+    // v5.54: keep the capsule lens in sync with every programmatic
+    // tool switch (long-press mark, panel, etc.).
+    [self tmSyncToolBarSelectionAnimated:YES scrollToVisible:YES];
     BOOL isHighlight = (self.tool == TMToolHighlight);
     BOOL needsSize = (self.tool == TMToolBlur);
     BOOL needsScale = (self.tool == TMToolRect || self.tool == TMToolArrow ||
@@ -536,6 +389,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.overlay.frame = self.contentView.bounds;
     self.scrollView.contentSize = pixelSize;
 
+    if (self.cropActive) [self exitCropMode];
     [self.marks removeAllObjects];
     [self.elements removeAllObjects];
     [self.undoStack removeAllObjects];
@@ -663,7 +517,15 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 - (void)pushUndo {
     NSMutableArray *elementsCopy = [NSMutableArray array];
     for (NSDictionary *el in self.elements) [elementsCopy addObject:[el mutableCopy]];
-    [self.undoStack addObject:@{@"marks": [self.marks copy], @"elements": elementsCopy}];
+    // v5.54: image + chars ride along (references, cheap) so undoing
+    // a crop restores the pre-crop image and OCR geometry.
+    NSMutableDictionary *snapshot = [@{
+        @"marks": [self.marks copy],
+        @"elements": elementsCopy,
+        @"chars": self.chars ?: @[],
+    } mutableCopy];
+    if (self.image) snapshot[@"image"] = self.image;
+    [self.undoStack addObject:snapshot];
     if (self.undoStack.count > 60) [self.undoStack removeObjectAtIndex:0];
     [self syncUndoVisibility];
 }
@@ -676,6 +538,27 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     self.lastDragBounds = CGRectNull;
     self.marks = [snapshot[@"marks"] mutableCopy];
     self.elements = [snapshot[@"elements"] mutableCopy];
+    UIImage *snapImage = snapshot[@"image"];
+    if (snapImage && snapImage != self.image) {
+        if (snapshot[@"chars"]) self.chars = snapshot[@"chars"];
+        // Undoing a crop: restore image geometry and refit.
+        self.image = snapImage;
+        CGSize pixelSize = CGSizeMake(self.image.size.width * self.image.scale,
+                                      self.image.size.height * self.image.scale);
+        self.contentView.frame = CGRectMake(0, 0, pixelSize.width, pixelSize.height);
+        self.imageView.frame = self.contentView.bounds;
+        self.imageView.image = self.image;
+        self.overlay.frame = self.contentView.bounds;
+        self.scrollView.contentSize = pixelSize;
+        [self.blurCache removeAllObjects];
+        self.sceneCache = nil;
+        self.selectedIndex = -1;
+        self.editingMarkStyle = nil;
+        self.needsFit = YES;
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+        if (self.tool == TMToolBlur) [self prepareBlurImages];
+    }
     if (self.selectedIndex >= (NSInteger)self.elements.count) self.selectedIndex = -1;
     [self.overlay setNeedsDisplay];
     [self syncUndoVisibility];
@@ -1930,6 +1813,521 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     }
 }
 
+#pragma mark - v5.54 crop mode
+
+- (void)buildCropUI {
+    self.cropView = [[UIView alloc] init];
+    self.cropView.backgroundColor = [UIColor whiteColor];
+    self.cropView.hidden = YES;
+    [self.view addSubview:self.cropView];
+
+    self.cropImageView = [[UIImageView alloc] init];
+    self.cropImageView.contentMode = UIViewContentModeScaleToFill;
+    [self.cropView addSubview:self.cropImageView];
+
+    self.cropOverlay = [[TMCropView alloc] init];
+    self.cropOverlay.backgroundColor = [UIColor clearColor];
+    self.cropOverlay.opaque = NO;
+    [self.cropView addSubview:self.cropOverlay];
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+        initWithTarget:self action:@selector(cropPan:)];
+    pan.maximumNumberOfTouches = 1;
+    [self.cropOverlay addGestureRecognizer:pan];
+
+    // Top actions: cancel / reset / done (done bold, no black fill).
+    self.cropCancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.cropCancelButton setTitle:@"取消" forState:UIControlStateNormal];
+    self.cropCancelButton.titleLabel.font =
+        [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    [self.cropCancelButton setTitleColor:[UIColor colorWithWhite:0.08 alpha:1.0]
+                                forState:UIControlStateNormal];
+    self.cropCancelButton.contentHorizontalAlignment =
+        UIControlContentHorizontalAlignmentLeft;
+    [self.cropCancelButton addTarget:self action:@selector(cropCancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    [self.cropView addSubview:self.cropCancelButton];
+
+    self.cropResetButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.cropResetButton setTitle:@"复位" forState:UIControlStateNormal];
+    self.cropResetButton.titleLabel.font =
+        [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    [self.cropResetButton setTitleColor:[UIColor colorWithWhite:0.0 alpha:0.45]
+                               forState:UIControlStateNormal];
+    [self.cropResetButton addTarget:self action:@selector(cropResetTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    [self.cropView addSubview:self.cropResetButton];
+
+    self.cropDoneButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.cropDoneButton setTitle:@"完成" forState:UIControlStateNormal];
+    self.cropDoneButton.titleLabel.font =
+        [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [self.cropDoneButton setTitleColor:[UIColor colorWithWhite:0.08 alpha:1.0]
+                              forState:UIControlStateNormal];
+    self.cropDoneButton.contentHorizontalAlignment =
+        UIControlContentHorizontalAlignmentRight;
+    [self.cropDoneButton addTarget:self action:@selector(cropDoneTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    [self.cropView addSubview:self.cropDoneButton];
+
+    // Ratio capsule: same footprint as the tool capsule.
+    self.cropRatioGlass = TMMakeGlassView(31);
+    [self.cropView addSubview:self.cropRatioGlass];
+    self.cropRatioLens = [[UIView alloc] init];
+    self.cropRatioLens.backgroundColor =
+        [UIColor colorWithWhite:0.0 alpha:0.07];
+    self.cropRatioLens.layer.cornerRadius = 25;
+    self.cropRatioLens.layer.cornerCurve = kCACornerCurveContinuous;
+    self.cropRatioLens.userInteractionEnabled = NO;
+    [self.cropRatioGlass.contentView addSubview:self.cropRatioLens];
+    self.cropRatioButtons = [NSMutableArray array];
+    NSArray<NSString *> *ratios = @[@"自由", @"原图", @"1:1", @"3:4",
+                                    @"4:5", @"9:16", @"16:9"];
+    for (NSUInteger i = 0; i < ratios.count; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = 700 + (NSInteger)i;
+        [button setTitle:ratios[i] forState:UIControlStateNormal];
+        button.accessibilityLabel = ratios[i];
+        [button addTarget:self action:@selector(cropRatioTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
+        [self.cropRatioGlass.contentView addSubview:button];
+        [self.cropRatioButtons addObject:button];
+    }
+    self.cropRectNorm = CGRectMake(0, 0, 1, 1);
+    self.cropRatioIndex = 0;
+    self.cropAspect = 0;
+}
+
+- (void)enterCropMode {
+    if (self.cropActive) return;
+    if (!self.image) {
+        self.statusLabel.text = @"先选一张图片再裁切";
+        return;
+    }
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    [self.editContentField resignFirstResponder];
+    if (self.optionsOpen) [self hideOptionsPanel];
+    // Show the image with marks baked in, so what you frame is
+    // what you keep.
+    self.cropImageView.image = [self renderedImage] ?: self.image;
+    self.cropAspect = 0; // free crop is the default
+    self.cropRatioIndex = 0;
+    self.cropRectNorm = CGRectMake(0, 0, 1, 1);
+    self.cropDragMode = 0;
+    self.cropActive = YES;
+    self.cropView.hidden = NO;
+    [self.view bringSubviewToFront:self.cropView];
+    [self syncCropRatioUI];
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+}
+
+- (void)exitCropMode {
+    self.cropActive = NO;
+    self.cropDragMode = 0;
+    self.cropView.hidden = YES;
+}
+
+- (CGRect)tmCropDisplayRect {
+    CGRect img = self.cropImageRect;
+    CGRect n = self.cropRectNorm;
+    return CGRectMake(img.origin.x + n.origin.x * img.size.width,
+                      img.origin.y + n.origin.y * img.size.height,
+                      n.size.width * img.size.width,
+                      n.size.height * img.size.height);
+}
+
+// Clamp a display rect into the image rect (min edge 44pt where the
+// image allows) and store it back as normalized coordinates.
+- (void)tmSetCropDisplayRect:(CGRect)r {
+    CGRect img = self.cropImageRect;
+    if (CGRectIsEmpty(img)) return;
+    CGFloat minW = MIN(44.0, img.size.width);
+    CGFloat minH = MIN(44.0, img.size.height);
+    r.size.width = MAX(minW, MIN(img.size.width, r.size.width));
+    r.size.height = MAX(minH, MIN(img.size.height, r.size.height));
+    r.origin.x = MAX(img.origin.x,
+                     MIN(CGRectGetMaxX(img) - r.size.width, r.origin.x));
+    r.origin.y = MAX(img.origin.y,
+                     MIN(CGRectGetMaxY(img) - r.size.height, r.origin.y));
+    self.cropRectNorm = CGRectMake(
+        (r.origin.x - img.origin.x) / img.size.width,
+        (r.origin.y - img.origin.y) / img.size.height,
+        r.size.width / img.size.width,
+        r.size.height / img.size.height);
+    self.cropOverlay.imageRect = img;
+    self.cropOverlay.cropRect = r;
+    [self.cropOverlay setNeedsDisplay];
+}
+
+- (void)layoutCropUI {
+    if (!self.cropView) return;
+    CGRect b = self.view.bounds;
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    self.cropView.frame = b;
+    CGFloat topY = safe.top + 6;
+    self.cropCancelButton.frame = CGRectMake(16, topY, 72, 48);
+    self.cropResetButton.frame =
+        CGRectMake((b.size.width - 72) / 2, topY, 72, 48);
+    self.cropDoneButton.frame =
+        CGRectMake(b.size.width - 16 - 72, topY, 72, 48);
+    CGRect capsule = [self tmCapsuleFrame];
+    self.cropRatioGlass.frame = capsule;
+    UIView *sheen = [self.cropRatioGlass.contentView viewWithTag:999];
+    sheen.frame = CGRectMake(0, 0, capsule.size.width,
+                             capsule.size.height * 0.55);
+    sheen.layer.sublayers.firstObject.frame = sheen.bounds;
+    CGFloat ratioW = capsule.size.width / MAX(1, (NSInteger)self.cropRatioButtons.count);
+    for (NSUInteger i = 0; i < self.cropRatioButtons.count; i++) {
+        self.cropRatioButtons[i].frame =
+            CGRectMake(ratioW * i, 0, ratioW, capsule.size.height);
+    }
+    [self syncCropRatioUI];
+    // Image fits between the top actions and the ratio capsule.
+    // The crop rect is stored normalized, so rotation/resize just
+    // re-derives the display rect -- the framing survives.
+    CGFloat availTop = topY + 56;
+    CGFloat availBottom = capsule.origin.y - 16;
+    CGRect avail = CGRectMake(20, availTop, MAX(0, b.size.width - 40),
+                              MAX(0, availBottom - availTop));
+    CGSize pixelSize = self.contentView.bounds.size;
+    if (pixelSize.width <= 0 || pixelSize.height <= 0 ||
+        avail.size.width <= 0 || avail.size.height <= 0) return;
+    CGFloat scale = MIN(avail.size.width / pixelSize.width,
+                        avail.size.height / pixelSize.height);
+    CGSize fit = CGSizeMake(pixelSize.width * scale,
+                            pixelSize.height * scale);
+    self.cropImageRect = CGRectMake(
+        avail.origin.x + (avail.size.width - fit.width) / 2,
+        avail.origin.y + (avail.size.height - fit.height) / 2,
+        fit.width, fit.height);
+    self.cropImageView.frame = self.cropImageRect;
+    self.cropOverlay.frame = b;
+    [self tmSetCropDisplayRect:[self tmCropDisplayRect]];
+}
+
+- (void)syncCropRatioUI {
+    if (!self.cropRatioGlass) return;
+    CGFloat capsuleW = self.cropRatioGlass.bounds.size.width;
+    CGFloat ratioW = capsuleW / MAX(1, (NSInteger)self.cropRatioButtons.count);
+    if (ratioW > 0) {
+        self.cropRatioLens.frame =
+            CGRectMake(ratioW * self.cropRatioIndex + 4, 6, ratioW - 8, 50);
+    }
+    for (UIButton *button in self.cropRatioButtons) {
+        BOOL selected = (button.tag - 700 == self.cropRatioIndex);
+        button.titleLabel.font = [UIFont systemFontOfSize:14
+            weight:selected ? UIFontWeightSemibold : UIFontWeightRegular];
+        [button setTitleColor:selected
+            ? [UIColor blackColor]
+            : [UIColor colorWithWhite:0.0 alpha:0.45]
+                     forState:UIControlStateNormal];
+        button.accessibilityTraits = selected
+            ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
+            : UIAccessibilityTraitButton;
+    }
+}
+
+- (void)cropRatioTapped:(UIButton *)sender {
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    self.cropRatioIndex = sender.tag - 700;
+    CGSize pixelSize = self.contentView.bounds.size;
+    NSArray<NSNumber *> *aspects = @[
+        @0, // 自由
+        @(pixelSize.height > 0 ? pixelSize.width / pixelSize.height : 0),
+        @1.0, @(3.0 / 4.0), @(4.0 / 5.0), @(9.0 / 16.0), @(16.0 / 9.0),
+    ];
+    self.cropAspect = aspects[self.cropRatioIndex].doubleValue;
+    [self syncCropRatioUI];
+    if (self.cropAspect <= 0) return; // free: keep current frame
+    // Reshape around the frame centre, preserving area where possible.
+    CGRect img = self.cropImageRect;
+    CGRect r = [self tmCropDisplayRect];
+    CGFloat area = MAX(44.0 * 44.0, r.size.width * r.size.height);
+    CGFloat w = sqrt(area * self.cropAspect);
+    CGFloat h = w / self.cropAspect;
+    if (w > img.size.width) { w = img.size.width; h = w / self.cropAspect; }
+    if (h > img.size.height) { h = img.size.height; w = h * self.cropAspect; }
+    CGPoint center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    [self tmSetCropDisplayRect:CGRectMake(center.x - w / 2,
+                                          center.y - h / 2, w, h)];
+}
+
+- (void)cropResetTapped {
+    [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+    self.cropAspect = 0;
+    self.cropRatioIndex = 0;
+    self.cropRectNorm = CGRectMake(0, 0, 1, 1);
+    [self syncCropRatioUI];
+    [self tmSetCropDisplayRect:self.cropImageRect];
+}
+
+- (void)cropCancelTapped {
+    [self exitCropMode];
+}
+
+// Drag modes: 1 move, 2 TL, 3 TR, 4 BL, 5 BR, 6 left, 7 right,
+// 8 top, 9 bottom. Handle grab zones are 48x48pt.
+- (void)cropPan:(UIPanGestureRecognizer *)pan {
+    CGPoint point = [pan locationInView:self.cropOverlay];
+    CGRect img = self.cropImageRect;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        CGRect r = [self tmCropDisplayRect];
+        self.cropDragStartPoint = point;
+        self.cropDragStartRect = r;
+        self.cropDragMode = 0;
+        struct { NSInteger mode; CGPoint c; } handles[] = {
+            {2, r.origin},
+            {3, CGPointMake(CGRectGetMaxX(r), r.origin.y)},
+            {4, CGPointMake(r.origin.x, CGRectGetMaxY(r))},
+            {5, CGPointMake(CGRectGetMaxX(r), CGRectGetMaxY(r))},
+            {6, CGPointMake(r.origin.x, CGRectGetMidY(r))},
+            {7, CGPointMake(CGRectGetMaxX(r), CGRectGetMidY(r))},
+            {8, CGPointMake(CGRectGetMidX(r), r.origin.y)},
+            {9, CGPointMake(CGRectGetMidX(r), CGRectGetMaxY(r))},
+        };
+        for (NSInteger i = 0; i < 8; i++) {
+            if (fabs(point.x - handles[i].c.x) <= 24 &&
+                fabs(point.y - handles[i].c.y) <= 24) {
+                self.cropDragMode = handles[i].mode;
+                break;
+            }
+        }
+        if (self.cropDragMode == 0 && CGRectContainsPoint(r, point)) {
+            self.cropDragMode = 1;
+        }
+        return;
+    }
+    if (pan.state != UIGestureRecognizerStateChanged) {
+        if (pan.state == UIGestureRecognizerStateEnded ||
+            pan.state == UIGestureRecognizerStateCancelled) {
+            self.cropDragMode = 0;
+        }
+        return;
+    }
+    if (self.cropDragMode == 0) return;
+    CGRect start = self.cropDragStartRect;
+    CGFloat dx = point.x - self.cropDragStartPoint.x;
+    CGFloat dy = point.y - self.cropDragStartPoint.y;
+    CGFloat minEdge = 44.0;
+    CGRect r = start;
+    if (self.cropDragMode == 1) {
+        r.origin.x += dx;
+        r.origin.y += dy;
+        [self tmSetCropDisplayRect:r];
+        return;
+    }
+    if (self.cropAspect > 0) {
+        CGFloat aspect = self.cropAspect;
+        if (self.cropDragMode >= 2 && self.cropDragMode <= 5) {
+            // Corner: opposite corner anchors, ratio locked.
+            BOOL left = (self.cropDragMode == 2 || self.cropDragMode == 4);
+            BOOL top = (self.cropDragMode == 2 || self.cropDragMode == 3);
+            CGPoint anchor = CGPointMake(
+                left ? CGRectGetMaxX(start) : start.origin.x,
+                top ? CGRectGetMaxY(start) : start.origin.y);
+            CGFloat availW = left ? anchor.x - img.origin.x
+                                  : CGRectGetMaxX(img) - anchor.x;
+            CGFloat availH = top ? anchor.y - img.origin.y
+                                 : CGRectGetMaxY(img) - anchor.y;
+            CGFloat wantW = MAX(fabs(point.x - anchor.x),
+                                fabs(point.y - anchor.y) * aspect);
+            CGFloat maxW = MIN(availW, availH * aspect);
+            CGFloat minW = MIN(maxW, MAX(minEdge, minEdge * aspect));
+            CGFloat w = MAX(minW, MIN(maxW, wantW));
+            CGFloat h = w / aspect;
+            r = CGRectMake(left ? anchor.x - w : anchor.x,
+                           top ? anchor.y - h : anchor.y, w, h);
+        } else if (self.cropDragMode == 6 || self.cropDragMode == 7) {
+            BOOL left = (self.cropDragMode == 6);
+            CGFloat anchorX = left ? CGRectGetMaxX(start) : start.origin.x;
+            CGFloat availW = left ? anchorX - img.origin.x
+                                  : CGRectGetMaxX(img) - anchorX;
+            CGFloat maxW = MIN(availW, img.size.height * aspect);
+            CGFloat minW = MIN(maxW, MAX(minEdge, minEdge * aspect));
+            CGFloat w = MAX(minW, MIN(maxW, fabs(point.x - anchorX)));
+            CGFloat h = w / aspect;
+            r = CGRectMake(left ? anchorX - w : anchorX,
+                           CGRectGetMidY(start) - h / 2, w, h);
+        } else { // top / bottom edge
+            BOOL top = (self.cropDragMode == 8);
+            CGFloat anchorY = top ? CGRectGetMaxY(start) : start.origin.y;
+            CGFloat availH = top ? anchorY - img.origin.y
+                                 : CGRectGetMaxY(img) - anchorY;
+            CGFloat maxH = MIN(availH, img.size.width / aspect);
+            CGFloat minH = MIN(maxH, MAX(minEdge, minEdge / aspect));
+            CGFloat h = MAX(minH, MIN(maxH, fabs(point.y - anchorY)));
+            CGFloat w = h * aspect;
+            r = CGRectMake(CGRectGetMidX(start) - w / 2,
+                           top ? anchorY - h : anchorY, w, h);
+        }
+        [self tmSetCropDisplayRect:r];
+        return;
+    }
+    // Free crop: move the dragged edge(s), clamp to the image and
+    // keep at least minEdge between opposite edges.
+    CGFloat x0 = start.origin.x, y0 = start.origin.y;
+    CGFloat x1 = CGRectGetMaxX(start), y1 = CGRectGetMaxY(start);
+    if (self.cropDragMode == 2 || self.cropDragMode == 4 ||
+        self.cropDragMode == 6) {
+        x0 = MAX(img.origin.x, MIN(x1 - minEdge, x0 + dx));
+    }
+    if (self.cropDragMode == 3 || self.cropDragMode == 5 ||
+        self.cropDragMode == 7) {
+        x1 = MIN(CGRectGetMaxX(img), MAX(x0 + minEdge, x1 + dx));
+    }
+    if (self.cropDragMode == 2 || self.cropDragMode == 3 ||
+        self.cropDragMode == 8) {
+        y0 = MAX(img.origin.y, MIN(y1 - minEdge, y0 + dy));
+    }
+    if (self.cropDragMode == 4 || self.cropDragMode == 5 ||
+        self.cropDragMode == 9) {
+        y1 = MIN(CGRectGetMaxY(img), MAX(y0 + minEdge, y1 + dy));
+    }
+    [self tmSetCropDisplayRect:CGRectMake(x0, y0, x1 - x0, y1 - y0)];
+}
+
+// Raw geometry bounds (no hit-test padding) for crop culling.
+- (CGRect)tmRawBoundsOfElement:(NSDictionary *)el {
+    TMTool type = (TMTool)[el[@"type"] integerValue];
+    if (type == TMToolText) return [self textRectForElement:el];
+    if (type == TMToolNumber) {
+        CGPoint center = [el[@"center"] CGPointValue];
+        CGFloat radius = [self minImageDim] * 0.026 * [self scaleOfElement:el];
+        return CGRectMake(center.x - radius, center.y - radius,
+                          radius * 2, radius * 2);
+    }
+    if (type == TMToolArrow) {
+        CGPoint from = [el[@"from"] CGPointValue];
+        CGPoint to = [el[@"to"] CGPointValue];
+        return CGRectMake(MIN(from.x, to.x), MIN(from.y, to.y),
+                          fabs(to.x - from.x), fabs(to.y - from.y));
+    }
+    return [el[@"rect"] CGRectValue];
+}
+
+- (void)cropDoneTapped {
+    CGSize pixelSize = self.contentView.bounds.size;
+    CGRect n = self.cropRectNorm;
+    CGFloat x0 = MAX(0, MIN(pixelSize.width, llround(n.origin.x * pixelSize.width)));
+    CGFloat y0 = MAX(0, MIN(pixelSize.height, llround(n.origin.y * pixelSize.height)));
+    CGFloat x1 = MAX(0, MIN(pixelSize.width,
+                            llround((n.origin.x + n.size.width) * pixelSize.width)));
+    CGFloat y1 = MAX(0, MIN(pixelSize.height,
+                            llround((n.origin.y + n.size.height) * pixelSize.height)));
+    CGRect pixelRect = CGRectMake(x0, y0, MAX(1, x1 - x0), MAX(1, y1 - y0));
+    BOOL isFull = (x0 <= 1 && y0 <= 1 &&
+                   x1 >= pixelSize.width - 1 && y1 >= pixelSize.height - 1);
+    if (isFull || !self.image.CGImage) { // nothing to crop, no undo entry
+        [self exitCropMode];
+        return;
+    }
+    CGImageRef croppedRef = CGImageCreateWithImageInRect(self.image.CGImage,
+                                                         pixelRect);
+    if (!croppedRef) {
+        [self exitCropMode];
+        return;
+    }
+    UIImage *cropped = [UIImage imageWithCGImage:croppedRef
+                                           scale:self.image.scale
+                                     orientation:UIImageOrientationUp];
+    CGImageRelease(croppedRef);
+
+    [self pushUndo]; // snapshot carries pre-crop image + chars
+    CGPoint origin = pixelRect.origin;
+
+    // Elements: drop fully-outside ones, shift the rest.
+    NSMutableArray *kept = [NSMutableArray array];
+    for (NSMutableDictionary *el in self.elements) {
+        if (!CGRectIntersectsRect([self tmRawBoundsOfElement:el], pixelRect)) {
+            continue;
+        }
+        if (el[@"rect"]) {
+            CGRect r = [el[@"rect"] CGRectValue];
+            r.origin.x -= origin.x;
+            r.origin.y -= origin.y;
+            el[@"rect"] = [NSValue valueWithCGRect:r];
+        }
+        if (el[@"center"]) {
+            CGPoint c = [el[@"center"] CGPointValue];
+            el[@"center"] = [NSValue valueWithCGPoint:
+                CGPointMake(c.x - origin.x, c.y - origin.y)];
+        }
+        if (el[@"from"]) {
+            CGPoint f = [el[@"from"] CGPointValue];
+            el[@"from"] = [NSValue valueWithCGPoint:
+                CGPointMake(f.x - origin.x, f.y - origin.y)];
+        }
+        if (el[@"to"]) {
+            CGPoint t = [el[@"to"] CGPointValue];
+            el[@"to"] = [NSValue valueWithCGPoint:
+                CGPointMake(t.x - origin.x, t.y - origin.y)];
+        }
+        [kept addObject:el];
+    }
+    NSInteger nextNumber = 1;
+    for (NSMutableDictionary *el in kept) {
+        if ([el[@"type"] integerValue] == TMToolNumber) {
+            el[@"number"] = @(nextNumber++);
+        }
+    }
+    self.elements = kept;
+
+    // OCR chars: keep those whose centre survives, shift, and remap
+    // highlight marks to the new indices.
+    NSMutableArray *newChars = [NSMutableArray array];
+    NSMutableDictionary *indexMap = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < self.chars.count; i++) {
+        NSDictionary *ch = self.chars[i];
+        CGRect r = [ch[@"rect"] CGRectValue];
+        CGPoint center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+        if (!CGRectContainsPoint(pixelRect, center)) continue;
+        indexMap[@(i)] = @(newChars.count);
+        r.origin.x -= origin.x;
+        r.origin.y -= origin.y;
+        [newChars addObject:@{@"rect": [NSValue valueWithCGRect:r],
+                              @"line": ch[@"line"] ?: @0}];
+    }
+    NSMutableDictionary *newMarks = [NSMutableDictionary dictionary];
+    for (NSNumber *key in self.marks) {
+        NSNumber *mapped = indexMap[key];
+        if (mapped) newMarks[mapped] = self.marks[key];
+    }
+    self.chars = newChars;
+    self.marks = newMarks;
+
+    // Swap in the cropped image and refit.
+    self.image = cropped;
+    CGSize newPixelSize = CGSizeMake(self.image.size.width * self.image.scale,
+                                     self.image.size.height * self.image.scale);
+    self.contentView.frame = CGRectMake(0, 0, newPixelSize.width,
+                                        newPixelSize.height);
+    self.imageView.frame = self.contentView.bounds;
+    self.imageView.image = self.image;
+    self.overlay.frame = self.contentView.bounds;
+    self.scrollView.contentSize = newPixelSize;
+    [self.blurCache removeAllObjects];
+    [self.textOutlineCache removeAllObjects];
+    [self.previewOutlineCache removeAllObjects];
+    self.sceneCache = nil;
+    self.cacheDirty = YES;
+    self.lastDragBounds = CGRectNull;
+    self.selectedIndex = -1;
+    self.editingMarkStyle = nil;
+    self.previewElement = nil;
+    self.movingIndex = -1;
+    self.needsFit = YES;
+    [self exitCropMode];
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    [self.overlay setNeedsDisplay];
+    [self syncUndoVisibility];
+    [self syncDeleteVisibility];
+    if (self.tool == TMToolBlur) [self prepareBlurImages];
+    [[[UINotificationFeedbackGenerator alloc] init]
+        notificationOccurred:UINotificationFeedbackTypeSuccess];
+}
+
+
 #pragma mark - Export
 
 - (UIImage *)renderedImage {
@@ -2003,21 +2401,50 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 #pragma mark - Scroll view
 
 - (UIView *)viewForZoomingInScrollView:(UIScrollView *)scrollView {
+    if (scrollView != self.scrollView) return nil; // tool capsule
     return self.contentView;
+}
+
+// v5.54: the tool capsule snaps to the nearest item boundary
+// (offset 0 or one item width) when a swipe ends.
+- (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
+                     withVelocity:(CGPoint)velocity
+              targetContentOffset:(inout CGPoint *)targetContentOffset {
+    if (scrollView != self.barScroll) return;
+    CGFloat itemW = [self tmToolItemWidth];
+    CGFloat x = targetContentOffset->x;
+    CGFloat target;
+    if (velocity.x > 0.3) target = itemW;
+    else if (velocity.x < -0.3) target = 0;
+    else target = (x > itemW / 2.0) ? itemW : 0;
+    targetContentOffset->x = target;
+    targetContentOffset->y = 0;
+}
+
+- (void)tmSnapToolBar {
+    CGFloat itemW = [self tmToolItemWidth];
+    CGFloat x = self.barScroll.contentOffset.x;
+    CGFloat target = (x > itemW / 2.0) ? itemW : 0;
+    if (fabs(x - target) > 0.5) {
+        [self.barScroll setContentOffset:CGPointMake(target, 0)
+                                animated:![self tmReduceMotion]];
+    }
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
 }
 
 - (void)scrollViewDidZoom:(UIScrollView *)scrollView {
-    [self centerContent];
+    if (scrollView == self.scrollView) [self centerContent];
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
                   willDecelerate:(BOOL)decelerate {
+    if (scrollView == self.barScroll && !decelerate) [self tmSnapToolBar];
 }
 
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView == self.barScroll) [self tmSnapToolBar];
 }
 
 - (void)scrollViewDidEndZooming:(UIScrollView *)scrollView

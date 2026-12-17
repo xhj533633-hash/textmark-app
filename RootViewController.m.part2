@@ -1,69 +1,3 @@
-    self.alphaSlider.value = (self.tool == TMToolSpotlight) ? self.spotlightAlpha : self.highlightAlpha;
-    NSArray<NSNumber *> *rgba = self.toolColors[@(self.tool)];
-    self.currentColor = rgba ? TMColorFromRGBA(rgba)
-                             : [self defaultColorForTool:self.tool];
-    [self syncColorDots];
-    [self.overlay setNeedsDisplay];
-    [self syncDeleteVisibility];
-    [self refreshToolUI];
-    if (self.optionsOpen) {
-        [self.view setNeedsLayout];
-        [self.view layoutIfNeeded];
-    }
-    if (self.paletteOpen) [self togglePalette];
-    if (self.tool == TMToolBlur) [self prepareBlurImages];
-}
-
-- (void)refreshToolUI {
-    // Keep the system tab bar selection in sync with every
-    // programmatic tool switch (long-press mark, panel, etc.).
-    for (UITabBarItem *item in self.toolTabItems) {
-        if (item.tag == self.tool &&
-            self.toolTabBar.selectedItem != item) {
-            self.toolTabBar.selectedItem = item;
-        }
-    }
-    BOOL isHighlight = (self.tool == TMToolHighlight);
-    BOOL needsSize = (self.tool == TMToolBlur);
-    BOOL needsScale = (self.tool == TMToolRect || self.tool == TMToolArrow ||
-                       self.tool == TMToolText || self.tool == TMToolNumber);
-    BOOL needsColor = (self.tool != TMToolBlur && self.tool != TMToolSpotlight);
-    self.modeControl.hidden = YES;
-    self.alphaSlider.hidden = !(isHighlight || self.tool == TMToolSpotlight);
-    self.alphaLabel.hidden = YES;
-    self.sizeControl.hidden = !needsSize;
-    self.sizeSlider.hidden = !needsScale;
-    self.sizeLabel.hidden = NO;
-    self.sizeLabel.text = isHighlight ? @"透明"
-        : (self.tool == TMToolBlur ? @"模糊"
-        : (self.tool == TMToolSpotlight ? @"浓淡" : @"大小"));
-    for (UIButton *dot in self.colorButtons) dot.hidden = !needsColor;
-    self.paletteButton.hidden = !needsColor;
-
-    if (self.tool == TMToolBlur) {
-        [self.sizeControl setTitle:@"轻" forSegmentAtIndex:0];
-        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
-        [self.sizeControl setTitle:@"重" forSegmentAtIndex:2];
-    } else if (self.tool == TMToolSpotlight) {
-        [self.sizeControl setTitle:@"淡" forSegmentAtIndex:0];
-        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
-        [self.sizeControl setTitle:@"浓" forSegmentAtIndex:2];
-    }
-
-    if (self.tool < (NSInteger)self.toolImages.count) {
-        [self.mainButton setImage:self.toolImages[self.tool] forState:UIControlStateNormal];
-    }
-    NSString *hint = nil;
-    switch (self.tool) {
-        case TMToolBlur: hint = @"拖动框选要模糊的区域"; break;
-        case TMToolSpotlight: hint = @"拖动框选要突出显示的区域"; break;
-        default: break;
-    }
-    self.hintLabel.text = hint;
-    self.hintLabel.hidden = (hint == nil) || needsColor;
-    self.hintLabel.hidden = YES;
-}
-
 - (void)modeChanged {
     self.mode = self.modeControl.selectedSegmentIndex;
     [self saveSpecs];
@@ -264,6 +198,44 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (img) [self loadImage:img];
 }
 
+// v5.60 ROOT CAUSE of "highlight/blur dead after crop": contentView
+// is the scroll view's zooming view, so while zoomed it carries a
+// scale transform (fit zoom ~0.25 for a screenshot). Setting its
+// frame under a non-identity transform is undefined -- UIKit
+// derives bounds as frame.size / transformScale, so after cropDone
+// set frame=(660x1434) at zoom 0.247, bounds silently became
+// ~2672x5806. The layout fit then used the inflated bounds and
+// picked a proportionally smaller zoom, so the image still LOOKED
+// right, but the touch coordinate space (overlay bounds) was 4.05x
+// the pixel space chars/elements/blur-cache live in. Highlight:
+// applyStrokeAtPoint compared inflated touch points against
+// 660-space char rects -> no candidates outside the top-left
+// quarter. Blur: preview rect in inflated coords, cropped from
+// the 660px blur CGImage -> nil -> nothing drawn. Vector tools
+// (rect/arrow/text/number) are self-consistent in either space,
+// which is why only highlight+blur appeared dead. Fix: always
+// reset zoom to 1 (identity transform) before resizing content,
+// and set bounds/center instead of frame. Callers set needsFit
+// so layout re-applies the fit zoom afterwards.
+- (void)tmSetContentPixelSize:(CGSize)pixelSize {
+    if (pixelSize.width <= 0 || pixelSize.height <= 0) return;
+    // Widen limits first: after an upscale fit minimumZoomScale
+    // can exceed 1, which would clamp the reset below. Layout
+    // fit re-sets min/max from the new pixel size.
+    self.scrollView.minimumZoomScale = 0.01;
+    self.scrollView.maximumZoomScale = MAX(self.scrollView.maximumZoomScale, 4.0);
+    self.scrollView.zoomScale = 1.0;
+    self.contentView.transform = CGAffineTransformIdentity;
+    self.contentView.bounds = CGRectMake(0, 0, pixelSize.width,
+                                         pixelSize.height);
+    self.contentView.center = CGPointMake(pixelSize.width / 2,
+                                          pixelSize.height / 2);
+    self.imageView.frame = self.contentView.bounds;
+    self.overlay.frame = self.contentView.bounds;
+    self.scrollView.contentSize = pixelSize;
+    self.scrollView.contentOffset = CGPointZero;
+}
+
 - (void)loadImage:(UIImage *)image {
     // Normalize orientation so pixel coords match display.
     UIGraphicsBeginImageContextWithOptions(image.size, YES, image.scale);
@@ -274,11 +246,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
     CGSize pixelSize = CGSizeMake(self.image.size.width * self.image.scale,
                                   self.image.size.height * self.image.scale);
-    self.contentView.frame = CGRectMake(0, 0, pixelSize.width, pixelSize.height);
-    self.imageView.frame = self.contentView.bounds;
+    [self tmSetContentPixelSize:pixelSize]; // v5.60: no frame-under-zoom
     self.imageView.image = self.image;
-    self.overlay.frame = self.contentView.bounds;
-    self.scrollView.contentSize = pixelSize;
 
     if (self.cropActive) [self exitCropMode];
     if (self.optionsOpen) [self hideOptionsPanel];
@@ -525,11 +494,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         self.image = snapImage;
         CGSize pixelSize = CGSizeMake(self.image.size.width * self.image.scale,
                                       self.image.size.height * self.image.scale);
-        self.contentView.frame = CGRectMake(0, 0, pixelSize.width, pixelSize.height);
-        self.imageView.frame = self.contentView.bounds;
+        [self tmSetContentPixelSize:pixelSize]; // v5.60
         self.imageView.image = self.image;
-        self.overlay.frame = self.contentView.bounds;
-        self.scrollView.contentSize = pixelSize;
         [self.blurCache removeAllObjects];
         [self.textOutlineCache removeAllObjects];
         [self.previewOutlineCache removeAllObjects];
@@ -1987,10 +1953,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         }];
     }
     self.chars = chars;
-    self.contentView.frame = CGRectMake(0, 0, cgSize.width, cgSize.height);
-    self.imageView.frame = self.contentView.bounds;
-    self.overlay.frame = self.contentView.bounds;
-    self.scrollView.contentSize = cgSize;
+    [self tmSetContentPixelSize:cgSize]; // v5.60
+    self.needsFit = YES; // zoom was reset; refit on crop exit
     self.cacheDirty = YES;
     self.sceneCache = nil;
 }
@@ -2071,6 +2035,12 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     [self.view bringSubviewToFront:self.topToolbar];
     [self.view bringSubviewToFront:self.toolTabBar];
     [self.view bringSubviewToFront:self.actionGlassContainer];
+    // v5.60: if coordinate sync reset the zoom, refit now so a
+    // cancelled crop doesn't leave the canvas at zoom 1.
+    if (self.needsFit) {
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    }
     [self refreshToolUI];
 }
 
@@ -2580,12 +2550,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     CGSize newPixelSize = CGSizeMake(
         CGImageGetWidth(self.image.CGImage),
         CGImageGetHeight(self.image.CGImage));
-    self.contentView.frame = CGRectMake(0, 0, newPixelSize.width,
-                                        newPixelSize.height);
-    self.imageView.frame = self.contentView.bounds;
+    [self tmSetContentPixelSize:newPixelSize]; // v5.60 root-cause fix
     self.imageView.image = self.image;
-    self.overlay.frame = self.contentView.bounds;
-    self.scrollView.contentSize = newPixelSize;
     [self.blurCache removeAllObjects];
     [self.textOutlineCache removeAllObjects];
     [self.previewOutlineCache removeAllObjects];

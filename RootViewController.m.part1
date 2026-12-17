@@ -2625,3 +2625,69 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     self.sizeSlider.value = MIN(self.sizeSlider.maximumValue, [self currentScale]);
     self.highlightAlpha = MAX(0.12, MIN(0.9, self.highlightAlpha ?: 0.45));
     self.spotlightAlpha = MAX(0.12, MIN(0.9, self.spotlightAlpha ?: 0.55));
+    self.alphaSlider.value = (self.tool == TMToolSpotlight) ? self.spotlightAlpha : self.highlightAlpha;
+    NSArray<NSNumber *> *rgba = self.toolColors[@(self.tool)];
+    self.currentColor = rgba ? TMColorFromRGBA(rgba)
+                             : [self defaultColorForTool:self.tool];
+    [self syncColorDots];
+    [self.overlay setNeedsDisplay];
+    [self syncDeleteVisibility];
+    [self refreshToolUI];
+    if (self.optionsOpen) {
+        [self.view setNeedsLayout];
+        [self.view layoutIfNeeded];
+    }
+    if (self.paletteOpen) [self togglePalette];
+    if (self.tool == TMToolBlur) [self prepareBlurImages];
+}
+
+- (void)refreshToolUI {
+    // Keep the system tab bar selection in sync with every
+    // programmatic tool switch (long-press mark, panel, etc.).
+    for (UITabBarItem *item in self.toolTabItems) {
+        if (item.tag == self.tool &&
+            self.toolTabBar.selectedItem != item) {
+            self.toolTabBar.selectedItem = item;
+        }
+    }
+    BOOL isHighlight = (self.tool == TMToolHighlight);
+    BOOL needsSize = (self.tool == TMToolBlur);
+    BOOL needsScale = (self.tool == TMToolRect || self.tool == TMToolArrow ||
+                       self.tool == TMToolText || self.tool == TMToolNumber);
+    BOOL needsColor = (self.tool != TMToolBlur && self.tool != TMToolSpotlight);
+    self.modeControl.hidden = YES;
+    self.alphaSlider.hidden = !(isHighlight || self.tool == TMToolSpotlight);
+    self.alphaLabel.hidden = YES;
+    self.sizeControl.hidden = !needsSize;
+    self.sizeSlider.hidden = !needsScale;
+    self.sizeLabel.hidden = NO;
+    self.sizeLabel.text = isHighlight ? @"透明"
+        : (self.tool == TMToolBlur ? @"模糊"
+        : (self.tool == TMToolSpotlight ? @"浓淡" : @"大小"));
+    for (UIButton *dot in self.colorButtons) dot.hidden = !needsColor;
+    self.paletteButton.hidden = !needsColor;
+
+    if (self.tool == TMToolBlur) {
+        [self.sizeControl setTitle:@"轻" forSegmentAtIndex:0];
+        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
+        [self.sizeControl setTitle:@"重" forSegmentAtIndex:2];
+    } else if (self.tool == TMToolSpotlight) {
+        [self.sizeControl setTitle:@"淡" forSegmentAtIndex:0];
+        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
+        [self.sizeControl setTitle:@"浓" forSegmentAtIndex:2];
+    }
+
+    if (self.tool < (NSInteger)self.toolImages.count) {
+        [self.mainButton setImage:self.toolImages[self.tool] forState:UIControlStateNormal];
+    }
+    NSString *hint = nil;
+    switch (self.tool) {
+        case TMToolBlur: hint = @"拖动框选要模糊的区域"; break;
+        case TMToolSpotlight: hint = @"拖动框选要突出显示的区域"; break;
+        default: break;
+    }
+    self.hintLabel.text = hint;
+    self.hintLabel.hidden = (hint == nil) || needsColor;
+    self.hintLabel.hidden = YES;
+}
+

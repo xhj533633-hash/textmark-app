@@ -1,3 +1,4 @@
+        [self.view layoutIfNeeded];
     }
     if (self.paletteOpen) [self togglePalette];
     if (self.tool == TMToolBlur) [self prepareBlurImages];
@@ -2235,15 +2236,18 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         return;
     }
     self.cropAnimTargetRect = target;
-    static char kFrom, kTo, kStart;
+    // v5.66: animation state lives in properties. It used to ride
+    // on the display link via associated objects keyed by
+    // function-local `static char`s -- but cropRatioChanged: and
+    // tmCropFrameAnimTick: each declared their own, at different
+    // addresses, so the tick always read nil: from=to=zero rect,
+    // start=0, t=1, and the frame collapsed to the 14pt minimum
+    // at the image's top-left instead of morphing to the target.
+    self.cropAnimFromRect = r;
+    self.cropAnimToRect = target;
+    self.cropAnimStartTime = CACurrentMediaTime();
     CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self
         selector:@selector(tmCropFrameAnimTick:)];
-    objc_setAssociatedObject(link, &kFrom,
-        [NSValue valueWithCGRect:r], OBJC_ASSOCIATION_RETAIN);
-    objc_setAssociatedObject(link, &kTo,
-        [NSValue valueWithCGRect:target], OBJC_ASSOCIATION_RETAIN);
-    objc_setAssociatedObject(link, &kStart, @(CACurrentMediaTime()),
-        OBJC_ASSOCIATION_RETAIN);
     self.cropAnimLink = link;
     [link addToRunLoop:[NSRunLoop mainRunLoop]
                forMode:NSRunLoopCommonModes];
@@ -2254,11 +2258,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         [link invalidate];
         return;
     }
-    static char kFrom, kTo, kStart;
-    CGRect from = [objc_getAssociatedObject(link, &kFrom) CGRectValue];
-    CGRect to = [objc_getAssociatedObject(link, &kTo) CGRectValue];
-    NSTimeInterval start =
-        [objc_getAssociatedObject(link, &kStart) doubleValue];
+    CGRect from = self.cropAnimFromRect;
+    CGRect to = self.cropAnimToRect;
+    NSTimeInterval start = self.cropAnimStartTime;
     CGFloat t = MIN(1.0, (CACurrentMediaTime() - start) / 0.35);
     // ease-out cubic, system-spring feel without overshoot on a
     // frame the user is about to drag.

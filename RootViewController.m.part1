@@ -346,6 +346,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @property (nonatomic, assign) CGPoint cropDragGrabOffset;
 @property (nonatomic, strong) CADisplayLink *cropAnimLink;
 @property (nonatomic, assign) CGRect cropAnimTargetRect;
+@property (nonatomic, assign) CGRect cropAnimFromRect;
+@property (nonatomic, assign) CGRect cropAnimToRect;
+@property (nonatomic, assign) NSTimeInterval cropAnimStartTime;
 @property (nonatomic, assign) CGRect cropDragStartRect; // display coords
 @property (nonatomic, strong) NSMutableArray<UIButton *> *actionButtons;
 @property (nonatomic, strong) NSMutableArray<UILabel *> *actionLabels;
@@ -2748,4 +2751,3 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     [self refreshToolUI];
     if (self.optionsOpen) {
         [self.view setNeedsLayout];
-        [self.view layoutIfNeeded];

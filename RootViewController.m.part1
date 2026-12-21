@@ -305,6 +305,8 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @property (nonatomic, strong) UIVisualEffectView *bottomBar;
 @property (nonatomic, strong) UIView *emptyView;
 @property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, assign) NSInteger statusToken; // v5.63 transient status
+@property (nonatomic, strong) UIBarButtonItem *statusItem; // v5.63, only in toolbar while showing
 @property (nonatomic, strong) UISegmentedControl *modeControl;   // 高亮 / 遮盖
 @property (nonatomic, strong) UISegmentedControl *sizeControl;   // blur/spotlight levels
 @property (nonatomic, strong) UISlider *sizeSlider;              // rect/arrow/text scale
@@ -722,6 +724,39 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     }
 }
 
+- (void)tmShowStatus:(NSString *)text {
+    // v5.63: transient only -- appears for important feedback
+    // (save failure, no image, clipboard empty), then hides and
+    // releases its toolbar width so no pill remains.
+    NSInteger token = ++self.statusToken;
+    self.statusLabel.text = text;
+    self.statusLabel.hidden = NO;
+    self.statusLabel.frame = CGRectMake(0, 0, 190, 32);
+    if (self.statusItem &&
+        ![self.topToolbar.items containsObject:self.statusItem]) {
+        NSMutableArray *items = [self.topToolbar.items mutableCopy];
+        UIBarButtonItem *flex2 = [[UIBarButtonItem alloc]
+            initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                                 target:nil action:nil];
+        flex2.tag = 9001;
+        [items insertObject:self.statusItem atIndex:2];
+        [items insertObject:flex2 atIndex:3];
+        self.topToolbar.items = items;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(2.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (token != self.statusToken) return;
+        self.statusLabel.hidden = YES;
+        self.statusLabel.frame = CGRectMake(0, 0, 0, 32);
+        NSMutableArray *items = [self.topToolbar.items mutableCopy];
+        [items removeObject:self.statusItem];
+        for (UIBarButtonItem *item in [items copy])
+            if (item.tag == 9001) [items removeObject:item];
+        self.topToolbar.items = items;
+    });
+}
+
 - (void)buildTopBar {
     self.topBar = TMMakeGlassView(26);
     [self.view addSubview:self.topBar];
@@ -1029,14 +1064,21 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
                 style:UIBarButtonItemStylePlain
                target:self action:@selector(shareImage)];
     self.shareItem.accessibilityLabel = @"分享";
+    // v5.63: no permanent status pill in the toolbar (user removed
+    // the OCR count + its capsule). The label stays as a transient
+    // feedback item: zero-width/hidden normally, shown briefly by
+    // tmShowStatus: for important messages only.
     [self.statusLabel removeFromSuperview];
-    self.statusLabel.frame = CGRectMake(0, 0, 170, 32);
-    UIBarButtonItem *statusItem = [[UIBarButtonItem alloc]
+    self.statusLabel.frame = CGRectMake(0, 0, 0, 32);
+    self.statusLabel.hidden = YES;
+    self.statusItem = [[UIBarButtonItem alloc]
         initWithCustomView:self.statusLabel];
     UIBarButtonItem *flex = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
                              target:nil action:nil];
-    self.topToolbar.items = @[self.closeItem, flex, statusItem, flex,
+    // v5.63: status item not in the bar normally -- no pill, no
+    // reserved width. tmShowStatus: inserts it transiently.
+    self.topToolbar.items = @[self.closeItem, flex,
                               self.shareItem, self.saveItem];
     [self.view addSubview:self.topToolbar];
 
@@ -2701,26 +2743,3 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 
 - (void)refreshToolUI {
     // Keep the system tab bar selection in sync with every
-    // programmatic tool switch (long-press mark, panel, etc.).
-    for (UITabBarItem *item in self.toolTabItems) {
-        if (item.tag == self.tool &&
-            self.toolTabBar.selectedItem != item) {
-            self.toolTabBar.selectedItem = item;
-        }
-    }
-    BOOL isHighlight = (self.tool == TMToolHighlight);
-    BOOL needsSize = (self.tool == TMToolBlur);
-    BOOL needsScale = (self.tool == TMToolRect || self.tool == TMToolArrow ||
-                       self.tool == TMToolText || self.tool == TMToolNumber);
-    BOOL needsColor = (self.tool != TMToolBlur && self.tool != TMToolSpotlight);
-    self.modeControl.hidden = YES;
-    self.alphaSlider.hidden = !(isHighlight || self.tool == TMToolSpotlight);
-    self.alphaLabel.hidden = YES;
-    self.sizeControl.hidden = !needsSize;
-    self.sizeSlider.hidden = !needsScale;
-    self.sizeLabel.hidden = NO;
-    self.sizeLabel.text = isHighlight ? @"透明"
-        : (self.tool == TMToolBlur ? @"模糊"
-        : (self.tool == TMToolSpotlight ? @"浓淡" : @"大小"));
-    for (UIButton *dot in self.colorButtons) dot.hidden = !needsColor;
-    self.paletteButton.hidden = !needsColor;

@@ -1,3 +1,26 @@
+    // programmatic tool switch (long-press mark, panel, etc.).
+    for (UITabBarItem *item in self.toolTabItems) {
+        if (item.tag == self.tool &&
+            self.toolTabBar.selectedItem != item) {
+            self.toolTabBar.selectedItem = item;
+        }
+    }
+    BOOL isHighlight = (self.tool == TMToolHighlight);
+    BOOL needsSize = (self.tool == TMToolBlur);
+    BOOL needsScale = (self.tool == TMToolRect || self.tool == TMToolArrow ||
+                       self.tool == TMToolText || self.tool == TMToolNumber);
+    BOOL needsColor = (self.tool != TMToolBlur && self.tool != TMToolSpotlight);
+    self.modeControl.hidden = YES;
+    self.alphaSlider.hidden = !(isHighlight || self.tool == TMToolSpotlight);
+    self.alphaLabel.hidden = YES;
+    self.sizeControl.hidden = !needsSize;
+    self.sizeSlider.hidden = !needsScale;
+    self.sizeLabel.hidden = NO;
+    self.sizeLabel.text = isHighlight ? @"透明"
+        : (self.tool == TMToolBlur ? @"模糊"
+        : (self.tool == TMToolSpotlight ? @"浓淡" : @"大小"));
+    for (UIButton *dot in self.colorButtons) dot.hidden = !needsColor;
+    self.paletteButton.hidden = !needsColor;
 
     if (self.tool == TMToolBlur) {
         [self.sizeControl setTitle:@"轻" forSegmentAtIndex:0];
@@ -209,7 +232,7 @@
     if (img) {
         [self loadImage:img];
     } else {
-        self.statusLabel.text = @"剪贴板里没有图片";
+        [self tmShowStatus:@"剪贴板里没有图片"];
     }
 }
 
@@ -316,7 +339,6 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     // alpha must not be animated).
     self.didStaggerTools = YES;
 
-    self.statusLabel.text = @"识别文字中…";
     [self runOCR];
     if (self.tool == TMToolBlur) [self prepareBlurImages];
 }
@@ -339,7 +361,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     NSInteger generation = self.imageGeneration;
     UIImage *source = self.image;
     CGImageRef cgImage = self.image.CGImage;
-    if (!cgImage) { self.statusLabel.text = @"图片无法识别"; return; }
+    if (!cgImage) { self.ocrRunning = NO; return; }
     CGSize pixelSize = CGSizeMake(CGImageGetWidth(cgImage), CGImageGetHeight(cgImage));
 
     VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc]
@@ -373,9 +395,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
                 if (generation != self.imageGeneration ||
                     source != self.image) return;
                 self.chars = chars;
-                self.statusLabel.text = chars.count
-                    ? [NSString stringWithFormat:@"已识别 %lu 处文字", (unsigned long)chars.count]
-                    : @"未识别到文字，可用其他工具";
+                // v5.63: OCR count never displayed (user request).
             });
         }];
     request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
@@ -391,8 +411,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         if (error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.ocrRunning = NO;
-                if (generation == self.imageGeneration)
-                    self.statusLabel.text = @"识别失败，可用其他工具";
+                // v5.63: OCR failure stays silent; highlight tool
+                // retries with its own hint when actually used.
             });
         }
     });
@@ -755,8 +775,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     switch (self.tool) {
         case TMToolHighlight:
             if (self.chars.count == 0) {
-                self.statusLabel.text = self.ocrRunning
-                    ? @"文字识别中，稍等再画" : @"未识别到文字，正在重试";
+                [self tmShowStatus:self.ocrRunning
+                    ? @"文字识别中，稍等再画" : @"未识别到文字，正在重试"];
                 if (!self.ocrRunning) [self runOCR];
             }
             self.strokeChanged = NO;
@@ -1993,7 +2013,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 - (void)enterCropMode {
     if (self.cropActive) return;
     if (!self.image || !self.image.CGImage) {
-        self.statusLabel.text = @"先选一张图片再裁切";
+        [self tmShowStatus:@"先选一张图片再裁切"];
         return;
     }
     [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
@@ -2634,7 +2654,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (self.saveInFlight) return;
     UIImage *result = [self renderedImage];
     if (!result) {
-        self.statusLabel.text = @"先选一张图片";
+        [self tmShowStatus:@"先选一张图片"];
         return;
     }
     self.saveInFlight = YES;
@@ -2660,8 +2680,8 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
             self.saveItem.tintColor = success
                 ? [UIColor colorWithRed:0.133 green:0.773 blue:0.369 alpha:1.0]
                 : [UIColor systemRedColor];
-            self.statusLabel.text = success ? @"已保存到相册"
-                                            : @"保存失败，请检查相册权限";
+            [self tmShowStatus:success ? @"已保存到相册"
+                                        : @"保存失败，请检查相册权限"];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(1.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
@@ -2680,7 +2700,7 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
     if (self.presentedViewController) return;
     UIImage *result = [self renderedImage];
     if (!result) {
-        self.statusLabel.text = @"先选一张图片";
+        [self tmShowStatus:@"先选一张图片"];
         return;
     }
     UIActivityViewController *share = [[UIActivityViewController alloc]

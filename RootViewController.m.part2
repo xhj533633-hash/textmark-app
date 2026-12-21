@@ -1,3 +1,15 @@
+
+    if (self.tool == TMToolBlur) {
+        [self.sizeControl setTitle:@"轻" forSegmentAtIndex:0];
+        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
+        [self.sizeControl setTitle:@"重" forSegmentAtIndex:2];
+    } else if (self.tool == TMToolSpotlight) {
+        [self.sizeControl setTitle:@"淡" forSegmentAtIndex:0];
+        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
+        [self.sizeControl setTitle:@"浓" forSegmentAtIndex:2];
+    }
+
+    if (self.tool < (NSInteger)self.toolImages.count) {
         [self.mainButton setImage:self.toolImages[self.tool] forState:UIControlStateNormal];
     }
     NSString *hint = nil;
@@ -311,10 +323,11 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 
 - (void)fitToScreen {
     if (!self.image) return;
-    [self.scrollView setZoomScale:self.scrollView.minimumZoomScale animated:YES];
-    [self centerContent];
-    [self.scrollView setContentOffset:CGPointMake(-self.scrollView.contentInset.left,
-                                                   -self.scrollView.contentInset.top)
+    CGFloat fit = self.fitZoomScale > 0 ? self.fitZoomScale
+                                        : self.scrollView.zoomScale;
+    [self tmUpdateFreePlacementInsets];
+    [self.scrollView setZoomScale:fit animated:YES];
+    [self.scrollView setContentOffset:[self tmFitContentOffset]
                              animated:YES];
 }
 
@@ -2689,7 +2702,9 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
 }
 
 - (void)scrollViewDidZoom:(UIScrollView *)scrollView {
-    if (scrollView == self.scrollView) [self centerContent];
+    // v5.62: deliberately nothing -- rewriting insets/offset here
+    // was a snap source. Free-placement insets depend on bounds
+    // only and are maintained in layout.
 }
 
 - (void)scrollViewDidEndZooming:(UIScrollView *)scrollView

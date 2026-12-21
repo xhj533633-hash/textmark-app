@@ -359,6 +359,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 @property (nonatomic, assign) BOOL stylePopoverOpen;
 @property (nonatomic, assign) BOOL needsFit;
 @property (nonatomic, assign) BOOL fitAllowUpscale; // v5.58 crop/undo refit
+@property (nonatomic, assign) CGFloat fitZoomScale; // v5.62 fit reference; min zoom is below it
 @property (nonatomic, strong) TMOptionsViewController *optionsVC;
 @property (nonatomic, assign) CGFloat optionsPanelHeight;
 @property (nonatomic, assign) CGSize lastLayoutSize;
@@ -543,6 +544,10 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     self.scrollView.showsVerticalScrollIndicator = NO;
     self.scrollView.panGestureRecognizer.minimumNumberOfTouches = 2;
     self.scrollView.delaysContentTouches = NO;
+    // v5.62: insets are ours alone (free-placement range below);
+    // safe-area auto-adjustment would add a second, hidden clamp.
+    self.scrollView.contentInsetAdjustmentBehavior =
+        UIScrollViewContentInsetAdjustmentNever;
     [self.view addSubview:self.scrollView];
 
     self.contentView = [[UIView alloc] init];
@@ -2358,7 +2363,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     [bb viewWithTag:204].frame = CGRectMake(16, 122, btnW, 38);
     [bb viewWithTag:205].frame = CGRectMake(28 + btnW, 122, btnW, 38);
 
-    [self centerContent];
+    // v5.62: bounds-only insets; layout (keyboard/panel/tool
+    // switches) must never reset image position or zoom.
+    [self tmUpdateFreePlacementInsets];
 
     [self syncUndoVisibility]; // catches direct undoStack removals
     [self syncDeleteVisibility];
@@ -2419,8 +2426,8 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 
     BOOL sizeChanged = !CGSizeEqualToSize(b.size, self.lastLayoutSize);
     self.lastLayoutSize = b.size;
-    BOOL atFitZoom = fabs(self.scrollView.zoomScale -
-                          self.scrollView.minimumZoomScale) < 0.001;
+    BOOL atFitZoom = self.fitZoomScale > 0 &&
+        fabs(self.scrollView.zoomScale - self.fitZoomScale) < 0.001;
     if (self.image && b.size.width > 0 &&
         (self.needsFit || (sizeChanged && atFitZoom))) {
         self.needsFit = NO;
@@ -2432,12 +2439,14 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         // must fill the available area like it did in the crop
         // frame; plain image loads keep the no-upscale rule.
         if (!self.fitAllowUpscale) fit = MIN(fit, 1.0);
-        self.scrollView.minimumZoomScale = fit;
+        self.fitZoomScale = fit;
+        // v5.62: minimum zoom well below fit so the image can
+        // shrink smaller than the viewport and be parked anywhere.
+        self.scrollView.minimumZoomScale = fit * 0.2;
         self.scrollView.maximumZoomScale = MAX(fit * 6, 2.0);
         self.scrollView.zoomScale = fit;
-        [self centerContent];
-        self.scrollView.contentOffset = CGPointMake(-self.scrollView.contentInset.left,
-                                                     -self.scrollView.contentInset.top);
+        [self tmUpdateFreePlacementInsets];
+        self.scrollView.contentOffset = [self tmFitContentOffset];
         [self updateOverlayScale];
     }
 
@@ -2583,26 +2592,45 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     } completion:nil];
 }
 
-- (void)centerContent {
+// v5.62: free placement. The old centerContent set contentInset
+// to exactly the centering margins, so the scrollable range was
+// a single point whenever the image fit the viewport: pinch or
+// two-finger drag always snapped back to center / an edge, and
+// minimumZoomScale == fit meant the image could not shrink at
+// all. Now the inset only encodes an anti-lost clamp: the image
+// may be placed anywhere as long as at least 80pt of it overlaps
+// the viewport on each axis (origin range is
+// [-(content-80), bounds-80] per axis, from inset = bounds-80).
+// The inset depends on bounds only -- never on zoom or content
+// size -- so zooming/panning/layout never move the image; the
+// scroll view's own elastic bounce is the only end-of-range feel.
+- (void)tmUpdateFreePlacementInsets {
     CGSize boundsSize = self.scrollView.bounds.size;
-    CGSize contentSize = self.scrollView.contentSize;
-    CGFloat topVisible = self.view.safeAreaInsets.top + 58; // below native toolbar
-    CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
-    if (bottomVisible < 100) bottomVisible = boundsSize.height - 84;
-    CGFloat availH = MAX(100.0, bottomVisible - topVisible);
-    CGFloat insetX = MAX(0, (boundsSize.width - contentSize.width) / 2);
-    CGFloat insetTop, insetBottom;
-    if (contentSize.height <= availH) {
-        insetTop = topVisible + (availH - contentSize.height) / 2;
-        insetBottom = (boundsSize.height - bottomVisible) + (availH - contentSize.height) / 2;
-    } else {
-        // v5.27: zoomed content may slide under the floating glass
-        // controls (that's what makes the glass read as glass).
-        // Fit-size content keeps the branch above, so fit feel is same.
-        insetTop = 0;
-        insetBottom = 0;
+    if (boundsSize.width <= 0 || boundsSize.height <= 0) return;
+    CGFloat overlap = 80.0;
+    CGFloat insetX = MAX(0, boundsSize.width - overlap);
+    CGFloat insetY = MAX(0, boundsSize.height - overlap);
+    UIEdgeInsets insets = UIEdgeInsetsMake(insetY, insetX, insetY, insetX);
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.scrollView.contentInset, insets)) {
+        self.scrollView.contentInset = insets;
     }
-    self.scrollView.contentInset = UIEdgeInsetsMake(insetTop, insetX, insetBottom, insetX);
+}
+
+// Content offset that centers the image in the visible area at
+// the fit zoom. Used only by explicit fit moments (new image,
+// crop done, undo restore, rotation at fit, fitToScreen).
+- (CGPoint)tmFitContentOffset {
+    CGSize pixelSize = self.contentView.bounds.size;
+    CGFloat fit = self.fitZoomScale > 0 ? self.fitZoomScale
+                                        : self.scrollView.zoomScale;
+    CGSize displayed = CGSizeMake(pixelSize.width * fit,
+                                  pixelSize.height * fit);
+    CGSize boundsSize = self.scrollView.bounds.size;
+    CGFloat topVisible = self.view.safeAreaInsets.top + 58;
+    CGFloat originX = (boundsSize.width - displayed.width) / 2;
+    CGFloat originY = topVisible +
+        ([self visibleHeight] - displayed.height) / 2;
+    return CGPointMake(-originX, -originY);
 }
 
 - (CGFloat)visibleHeight {
@@ -2696,15 +2724,3 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         : (self.tool == TMToolSpotlight ? @"浓淡" : @"大小"));
     for (UIButton *dot in self.colorButtons) dot.hidden = !needsColor;
     self.paletteButton.hidden = !needsColor;
-
-    if (self.tool == TMToolBlur) {
-        [self.sizeControl setTitle:@"轻" forSegmentAtIndex:0];
-        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
-        [self.sizeControl setTitle:@"重" forSegmentAtIndex:2];
-    } else if (self.tool == TMToolSpotlight) {
-        [self.sizeControl setTitle:@"淡" forSegmentAtIndex:0];
-        [self.sizeControl setTitle:@"中" forSegmentAtIndex:1];
-        [self.sizeControl setTitle:@"浓" forSegmentAtIndex:2];
-    }
-
-    if (self.tool < (NSInteger)self.toolImages.count) {

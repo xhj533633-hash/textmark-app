@@ -655,10 +655,33 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if ([defaults objectForKey:@"tm_spotlight_alpha"]) {
         self.spotlightAlpha = [defaults doubleForKey:@"tm_spotlight_alpha"];
     }
-    self.mode = 0; // highlight only
-    NSArray<NSNumber *> *rgba = self.toolColors[@(TMToolHighlight)];
+    // v5.61: remember the last-used tool and its parameters.
+    // mode was saved but load forced 0; blur level was never saved.
+    if ([defaults objectForKey:@"tm_highlight_mode"]) {
+        self.mode = MAX(0, MIN(1,
+            [defaults integerForKey:@"tm_highlight_mode"]));
+    }
+    if ([defaults objectForKey:@"tm_blur_level"]) {
+        self.sizeIndex = MAX(0, MIN(2,
+            [defaults integerForKey:@"tm_blur_level"]));
+    }
+    if ([defaults objectForKey:@"tm_last_tool"]) {
+        // Crop (tag 7) is an action, never stored here.
+        self.tool = (TMTool)MAX(0, MIN((NSInteger)TMToolNumber,
+            [defaults integerForKey:@"tm_last_tool"]));
+    }
+    NSArray<NSNumber *> *rgba = self.toolColors[@(self.tool)];
     self.currentColor = rgba ? TMColorFromRGBA(rgba)
-                             : [self defaultColorForTool:TMToolHighlight];
+                             : [self defaultColorForTool:self.tool];
+}
+
+// v5.61: persist the active tool the moment it changes (explicit
+// tab switch or opening a mark's edit panel, which also makes
+// that mark's tool the active one), so a killed process still
+// reopens on the tool last used. Crop never calls this.
+- (void)tmPersistLastTool {
+    [[NSUserDefaults standardUserDefaults]
+        setInteger:self.tool forKey:@"tm_last_tool"];
 }
 
 - (void)saveSpecs {
@@ -794,14 +817,16 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     [bar addSubview:self.modeControl];
 
     self.sizeControl = [[UISegmentedControl alloc] initWithItems:@[@"细", @"中", @"粗"]];
-    self.sizeControl.selectedSegmentIndex = 1;
+    self.sizeControl.selectedSegmentIndex = self.sizeIndex; // v5.61 restored
     [self.sizeControl addTarget:self action:@selector(sizeChanged) forControlEvents:UIControlEventValueChanged];
     [bar addSubview:self.sizeControl];
 
     self.sizeSlider = [[UISlider alloc] init];
     self.sizeSlider.minimumValue = 0.35;
     self.sizeSlider.maximumValue = 2.6;
-    self.sizeSlider.value = 1.0;
+    // v5.61: restored tool's remembered scale (display clamp only).
+    self.sizeSlider.value = MIN(self.sizeSlider.maximumValue,
+                                [self currentScale]);
     self.sizeSlider.minimumTrackTintColor = [UIColor colorWithWhite:0.15 alpha:1.0];
     self.sizeSlider.accessibilityLabel = @"大小";
     [self.sizeSlider addTarget:self action:@selector(sizeSliderChanged)
@@ -817,7 +842,9 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     self.alphaSlider = [[UISlider alloc] init];
     self.alphaSlider.minimumValue = 0.12;
     self.alphaSlider.maximumValue = 0.9;
-    self.alphaSlider.value = self.highlightAlpha;
+    // v5.61: restored tool's remembered opacity.
+    self.alphaSlider.value = (self.tool == TMToolSpotlight)
+        ? self.spotlightAlpha : self.highlightAlpha;
     self.alphaSlider.minimumTrackTintColor = [UIColor colorWithWhite:0.15 alpha:1.0];
     self.alphaSlider.accessibilityLabel = @"透明度";
     [self.alphaSlider addTarget:self action:@selector(alphaSliderChanged)
@@ -2053,6 +2080,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         self.editingMarkStyle = nil;
         NSDictionary *el = self.elements[idx];
         self.tool = (TMTool)[el[@"type"] integerValue];
+        [self tmPersistLastTool]; // v5.61: now the active tool
         if (el[@"rgba"]) self.currentColor = TMColorFromRGBA(el[@"rgba"]);
         if ([el[@"type"] integerValue] == TMToolText) {
             if ([el[@"bgRGBA"] isKindOfClass:[NSArray class]]) {
@@ -2108,6 +2136,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         self.selectedIndex = -1;
         self.editingMarkStyle = mark;
         self.tool = TMToolHighlight;
+        [self tmPersistLastTool]; // v5.61: now the active tool
         self.currentColor = TMColorFromRGBA(mark[@"rgba"]);
         self.highlightAlpha = [mark[@"alpha"] doubleValue];
         self.alphaSlider.value = self.highlightAlpha;
@@ -2619,6 +2648,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
     [self.editContentField resignFirstResponder];
     self.tool = (TMTool)(sender.tag - 300);
+    [self tmPersistLastTool]; // v5.61: remember last-used tool
     self.selectedIndex = -1;
     self.editingMarkStyle = nil;
     // Display-only clamp; toolScales keeps the real (possibly >2.6) scale.
@@ -2678,16 +2708,3 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     }
 
     if (self.tool < (NSInteger)self.toolImages.count) {
-        [self.mainButton setImage:self.toolImages[self.tool] forState:UIControlStateNormal];
-    }
-    NSString *hint = nil;
-    switch (self.tool) {
-        case TMToolBlur: hint = @"拖动框选要模糊的区域"; break;
-        case TMToolSpotlight: hint = @"拖动框选要突出显示的区域"; break;
-        default: break;
-    }
-    self.hintLabel.text = hint;
-    self.hintLabel.hidden = (hint == nil) || needsColor;
-    self.hintLabel.hidden = YES;
-}
-

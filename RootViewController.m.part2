@@ -1,3 +1,16 @@
+        [self.mainButton setImage:self.toolImages[self.tool] forState:UIControlStateNormal];
+    }
+    NSString *hint = nil;
+    switch (self.tool) {
+        case TMToolBlur: hint = @"拖动框选要模糊的区域"; break;
+        case TMToolSpotlight: hint = @"拖动框选要突出显示的区域"; break;
+        default: break;
+    }
+    self.hintLabel.text = hint;
+    self.hintLabel.hidden = (hint == nil) || needsColor;
+    self.hintLabel.hidden = YES;
+}
+
 - (void)modeChanged {
     self.mode = self.modeControl.selectedSegmentIndex;
     [self saveSpecs];
@@ -61,6 +74,11 @@
 }
 - (void)sizeChanged {
     self.sizeIndex = self.sizeControl.selectedSegmentIndex;
+    // v5.61: blur level persists (only written here, on explicit
+    // segment change -- opening an existing blur mark's panel
+    // must not overwrite the remembered default).
+    [[NSUserDefaults standardUserDefaults]
+        setInteger:self.sizeIndex forKey:@"tm_blur_level"];
     if (self.selectedIndex >= 0 && self.selectedIndex < (NSInteger)self.elements.count) {
         NSMutableDictionary *el = self.elements[self.selectedIndex];
         if ([el[@"type"] integerValue] == TMToolText) {

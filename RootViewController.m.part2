@@ -1,3 +1,4 @@
+    }
     if (self.paletteOpen) [self togglePalette];
     if (self.tool == TMToolBlur) [self prepareBlurImages];
 }
@@ -2218,18 +2219,17 @@ didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> 
         self.cropRatioIndex >= (NSInteger)aspects.count) return;
     self.cropAspect = aspects[self.cropRatioIndex].doubleValue;
     if (self.cropAspect <= 0) return; // free: keep current frame
-    // Reshape around the frame centre, preserving area where
-    // possible, springing to the new frame like Photos.
+    // v5.65 (user): selecting a ratio puts the frame at the
+    // largest size that ratio allows inside the image, centred
+    // on the image -- one pair of edges flush with the image.
+    // Spring to it like Photos via the display-link morph below.
     CGRect img = self.cropImageRect;
     CGRect r = [self tmCropDisplayRect];
-    CGFloat area = MAX(14.0 * 14.0, r.size.width * r.size.height);
-    CGFloat w = sqrt(area * self.cropAspect);
-    w = MAX(w, MAX(14.0, 14.0 * self.cropAspect));
+    CGFloat w = img.size.width;
     CGFloat h = w / self.cropAspect;
-    if (w > img.size.width) { w = img.size.width; h = w / self.cropAspect; }
     if (h > img.size.height) { h = img.size.height; w = h * self.cropAspect; }
-    CGPoint center = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-    CGRect target = CGRectMake(center.x - w / 2, center.y - h / 2, w, h);
+    CGRect target = CGRectMake(CGRectGetMidX(img) - w / 2,
+                               CGRectGetMidY(img) - h / 2, w, h);
     if ([self tmReduceMotion]) {
         [self tmSetCropDisplayRect:target];
         return;

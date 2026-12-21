@@ -2749,4 +2749,3 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     if (self.optionsOpen) {
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
-    }

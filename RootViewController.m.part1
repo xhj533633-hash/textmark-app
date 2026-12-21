@@ -1034,16 +1034,25 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     // v5.58: native UIToolbar. On iOS 26/27 the system renders
     // bar items as Liquid Glass circles with its own morphing;
     // transparent bar background so only the items float.
+    // v5.64: use UIToolbarAppearance transparent configuration
+    // instead of empty backgroundImage/shadowImage -- the legacy
+    // image hack forces pre-glass rendering (white fill + hairline
+    // border, no refraction/highlight). With a transparent
+    // appearance the system gives the items true Liquid Glass:
+    // close as a single glass circle, share+save sharing one
+    // glass pill (default shared background grouping).
     self.topToolbar = [[UIToolbar alloc] init];
     self.topToolbar.tintColor = [UIColor colorWithWhite:0.08 alpha:1.0];
-    [self.topToolbar setBackgroundImage:[[UIImage alloc] init]
-                     forToolbarPosition:UIBarPositionAny
-                             barMetrics:UIBarMetricsDefault];
-    [self.topToolbar setShadowImage:[[UIImage alloc] init]
-                 forToolbarPosition:UIBarPositionAny];
-    [self.topToolbar setBackgroundImage:[[UIImage alloc] init]
-                     forToolbarPosition:UIBarPositionAny
-                             barMetrics:UIBarMetricsCompact];
+    UIToolbarAppearance *topAppearance = [[UIToolbarAppearance alloc] init];
+    [topAppearance configureWithTransparentBackground];
+    topAppearance.backgroundColor = [UIColor clearColor];
+    topAppearance.shadowColor = [UIColor clearColor];
+    self.topToolbar.standardAppearance = topAppearance;
+    if (@available(iOS 15.0, *)) {
+        self.topToolbar.scrollEdgeAppearance = topAppearance;
+    }
+    self.topToolbar.backgroundColor = [UIColor clearColor];
+    self.topToolbar.translucent = YES;
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
         configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
     self.closeItem = [[UIBarButtonItem alloc]
@@ -2423,7 +2432,11 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         sheen.layer.sublayers.firstObject.frame = sheen.bounds;
     }
     // v5.58: native top toolbar (system Liquid Glass items).
-    self.topToolbar.frame = CGRectMake(8, safe.top + 2,
+    // v5.64: shifted down 7pt (user red-line measurement on the
+    // share-extension sheet: button bottom was ~7pt above the
+    // line) so the glass circle/pill bottom sits on the line.
+    // Relative to safe area, same shift in app and extension.
+    self.topToolbar.frame = CGRectMake(8, safe.top + 9,
                                        MAX(0, b.size.width - 16), 52);
 
     // v5.53: system tab bar at the bottom; guard against
@@ -2668,7 +2681,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
     CGSize displayed = CGSizeMake(pixelSize.width * fit,
                                   pixelSize.height * fit);
     CGSize boundsSize = self.scrollView.bounds.size;
-    CGFloat topVisible = self.view.safeAreaInsets.top + 58;
+    CGFloat topVisible = self.view.safeAreaInsets.top + 65;
     CGFloat originX = (boundsSize.width - displayed.width) / 2;
     CGFloat originY = topVisible +
         ([self visibleHeight] - displayed.height) / 2;
@@ -2676,7 +2689,7 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
 }
 
 - (CGFloat)visibleHeight {
-    CGFloat topVisible = self.view.safeAreaInsets.top + 58; // below native toolbar
+    CGFloat topVisible = self.view.safeAreaInsets.top + 65; // below native toolbar (v5.64: +7 shift)
     CGFloat bottomVisible = self.view.bounds.size.height - self.view.safeAreaInsets.bottom - 96;
     if (bottomVisible < 100) bottomVisible = self.view.bounds.size.height - 84;
     return MAX(100.0, bottomVisible - topVisible);
@@ -2737,9 +2750,3 @@ static UIVisualEffectView *TMMakeGlassContainerView(CGFloat spacing) {
         [self.view setNeedsLayout];
         [self.view layoutIfNeeded];
     }
-    if (self.paletteOpen) [self togglePalette];
-    if (self.tool == TMToolBlur) [self prepareBlurImages];
-}
-
-- (void)refreshToolUI {
-    // Keep the system tab bar selection in sync with every

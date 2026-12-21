@@ -1,3 +1,9 @@
+    if (self.paletteOpen) [self togglePalette];
+    if (self.tool == TMToolBlur) [self prepareBlurImages];
+}
+
+- (void)refreshToolUI {
+    // Keep the system tab bar selection in sync with every
     // programmatic tool switch (long-press mark, panel, etc.).
     for (UITabBarItem *item in self.toolTabItems) {
         if (item.tag == self.tool &&
